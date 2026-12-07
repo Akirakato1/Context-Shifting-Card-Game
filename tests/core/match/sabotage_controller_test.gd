@@ -58,6 +58,7 @@ func test_rank_blackout_leaves_the_targets_abilities_playable() -> void:
 
 func test_joker_takeover_converts_five_cards_without_polluting_the_piles() -> void:
 	var state := _state(441)
+	state.active_context = GameTypes.Context.FLOURISH
 	_set_sabotage(state, &"one", &"joker_takeover")
 	var sabotage := MatchController.new(state).submit(_play(&"takeover", state, &"one", &"two"), 1)
 	assert_true(sabotage.accepted)
@@ -72,9 +73,13 @@ func test_joker_takeover_converts_five_cards_without_polluting_the_piles() -> vo
 		func(card): return card.first.kind == GameTypes.HalfKind.JOKER and card.second.kind == GameTypes.HalfKind.JOKER
 	)
 	assert_eq(joker_cards.size(), 5)
+	for card: Dictionary in joker_cards:
+		for half: Dictionary in [card.first, card.second]:
+			assert_eq(half.effective_context, GameTypes.Context.FLOURISH)
+			assert_eq(half.get("joker_context", -1), GameTypes.Context.FLOURISH)
 	for card in converted:
-		assert_eq(card.first.effective_rank(), 0)
-		assert_eq(card.second.effective_rank(), 0)
+		assert_eq(card.first.effective_rank(), 1)
+		assert_eq(card.second.effective_rank(), 1)
 		card.leave_hand()
 		for half in [card.first, card.second]:
 			assert_eq(half.effective_rank(), half.base_rank)

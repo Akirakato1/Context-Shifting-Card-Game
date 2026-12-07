@@ -105,6 +105,23 @@ mouse_filter = 2
 expand_mode = 1
 stretch_mode = 5
 
+[node name="ScoreEffects" type="ScrollContainer" parent="Avatar"]
+visible = false
+layout_mode = 1
+anchor_left = 1.0
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 8.0
+offset_right = 200.0
+mouse_filter = 1
+horizontal_scroll_mode = 0
+
+[node name="Rows" type="VBoxContainer" parent="Avatar/ScoreEffects"]
+layout_mode = 2
+size_flags_horizontal = 3
+mouse_filter = 2
+theme_override_constants/separation = 3
+
 [node name="Summary" type="VBoxContainer" parent="."]
 visible = false
 layout_mode = 2

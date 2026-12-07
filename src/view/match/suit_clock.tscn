@@ -9,7 +9,8 @@ layout_mode = 0
 offset_right = 72.0
 offset_bottom = 72.0
 mouse_filter = 1
-tooltip_text = "Suit clock\nMountain → Cloud → Sea → Mountain"
+accessibility_name = "Suit clock"
+accessibility_description = "Mountain → Cloud → Sea → Mountain"
 script = ExtResource("1_script")
 
 [node name="Dial" type="TextureRect" parent="."]

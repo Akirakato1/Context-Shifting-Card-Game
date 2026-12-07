@@ -36,12 +36,18 @@ static func evaluate_contexts(
 	for definition in definitions:
 		if not _qualifies(counts, definition.minimums):
 			continue
+		if best == null:
+			best = definition
+			continue
+		var multiplier_order := definition.multiplier.compare_to(best.multiplier)
 		if (
-			best == null
-			or definition.priority > best.priority
+			multiplier_order > 0
 			or (
-				definition.priority == best.priority
-				and str(definition.id) < str(best.id)
+				multiplier_order == 0
+				and (
+					definition.priority > best.priority
+					or (definition.priority == best.priority and str(definition.id) < str(best.id))
+				)
 			)
 		):
 			best = definition

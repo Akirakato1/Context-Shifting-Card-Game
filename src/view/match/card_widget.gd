@@ -10,6 +10,7 @@ signal reorder_requested(card_id: StringName, delta: int)
 signal card_hovered
 signal interaction_rejected
 
+const HalfCard = preload("res://src/core/cards/half_card_state.gd")
 const GameTypes = preload("res://src/core/common/game_types.gd")
 const GameIcons = preload("res://src/view/common/game_icons.gd")
 const RANK_INK := preload("res://src/view/match/rank_ink.tres")
@@ -59,7 +60,8 @@ var targeting_half_selected: Array[bool] = [false, false]
 var _card: Dictionary = {}
 var _staged := false
 var _select_in_place := false
-var _joker_default_context := -1
+var _flip_enabled := false
+var _shown_joker_contexts := [-1, -1]
 var _first_debug_text := ""
 var _second_debug_text := ""
 var _drag_hand: Control
@@ -81,14 +83,14 @@ var _hovered := false
 @onready var _first_rank_art: HBoxContainer = $Face/FirstRankArt
 @onready var _second: TextureRect = $Face/Second
 @onready var _second_rank_art: HBoxContainer = $Face/SecondRankArt
-@onready var _first_choices: HBoxContainer = $Face/FirstChoices
-@onready var _first_context: OptionButton = $Face/FirstChoices/Context
-@onready var _first_suit: OptionButton = $Face/FirstChoices/Suit
-@onready var _first_rank: OptionButton = $Face/FirstChoices/Rank
-@onready var _second_choices: HBoxContainer = $Face/SecondChoices
-@onready var _second_context: OptionButton = $Face/SecondChoices/Context
-@onready var _second_suit: OptionButton = $Face/SecondChoices/Suit
-@onready var _second_rank: OptionButton = $Face/SecondChoices/Rank
+@onready var _first_choices: VBoxContainer = $Face/FirstChoices
+@onready var _first_context: HBoxContainer = $Face/FirstChoices/Context
+@onready var _first_suit: HBoxContainer = $Face/FirstChoices/SuitAndRank/Suit
+@onready var _first_rank: OptionButton = $Face/FirstChoices/SuitAndRank/Rank
+@onready var _second_choices: VBoxContainer = $Face/SecondChoices
+@onready var _second_context: HBoxContainer = $Face/SecondChoices/Context
+@onready var _second_suit: HBoxContainer = $Face/SecondChoices/SuitAndRank/Suit
+@onready var _second_rank: OptionButton = $Face/SecondChoices/SuitAndRank/Rank
 @onready var _order_controls: HBoxContainer = $Face/OrderControls
 @onready var _move_left: Button = $Face/OrderControls/MoveLeft
 @onready var _move_right: Button = $Face/OrderControls/MoveRight
@@ -96,19 +98,12 @@ var _hovered := false
 
 
 func _ready() -> void:
-	for button: OptionButton in [_first_context, _second_context]:
-		button.add_theme_constant_override("icon_max_width", 22)
-	var suit_names := _suit_names()
-	_populate_choices(_first_suit, suit_names, GameIcons.suit)
-	_populate_choices(_second_suit, suit_names, GameIcons.suit)
-	for button: OptionButton in [_first_rank, _second_rank]:
-		button.add_item("No rank")
-		for rank in range(1, 11):
-			button.add_item(str(rank))
 	_art_divider.texture = _artwork_region(DIVIDER_ART)
 	_back.texture = _artwork_region(BACK_ART)
 	mouse_entered.connect(_on_mouse_entered)
 	mouse_exited.connect(_on_mouse_exited)
+	_first_rank.gui_input.connect(_on_flip_input)
+	_second_rank.gui_input.connect(_on_flip_input)
 	_aura.draw.connect(_draw_aura)
 	resized.connect(_aura.queue_redraw)
 
@@ -127,6 +122,7 @@ func render(
 		_hovered = false
 	_aura.queue_redraw()
 	interaction_disabled = bool(view_state.get("interaction_disabled", hidden))
+	_flip_enabled = bool(view_state.get("flip_enabled", not interaction_disabled))
 	orientation_flipped = bool(view_state.get("orientation_flipped", false))
 	_staged = bool(view_state.get("staged", false))
 	_shadow.visible = bool(view_state.get("table_shadow", false))
@@ -158,7 +154,7 @@ func render(
 	_artwork.visible = not hidden
 	var submission_locked := not hidden and bool(card.get("submission_locked", false))
 	$Face/SubmissionLock.visible = submission_locked
-	_update_status_tooltip()
+	_update_status_accessibility()
 	var staged_in_place := _select_in_place and _staged
 	_frame.texture = selected_frame_art if staged_in_place and selected_frame_art != null else frame_art
 	_frame.visible = not hidden and _frame.texture != null
@@ -187,6 +183,10 @@ func render(
 		if not view_state.has("orientation_flipped"):
 			orientation_flipped = int(card.get("selected_half_index", 0)) == 1
 	_apply_joker_choices(first, second, view_state.get("joker_choices", []))
+	if resolved_halves.size() < 2 and not active_contexts.is_empty():
+		var primary_context := active_context if active_context in active_contexts else int(active_contexts[0])
+		_apply_default_joker_context(first, primary_context, active_contexts)
+		_apply_default_joker_context(second, primary_context, active_contexts)
 	_first_debug_text = _half_text(first)
 	_second_debug_text = _half_text(second)
 	_render_rank_art(_first_rank_art, _half_rank(first))
@@ -202,14 +202,9 @@ func render(
 	var edit_jokers := bool(view_state.get("joker_editable", _staged and not interaction_disabled))
 	var wait_for_host := bool(view_state.get("joker_edit_pending", false))
 	if edit_jokers:
-		_joker_default_context = active_context
-		if not active_contexts.is_empty() and active_context not in active_contexts:
-			_joker_default_context = int(active_contexts[0])
 		var all_contexts := GameTypes.Context.values()
-		_render_joker_selectors(first, _first_choices, _first_context, _first_suit, _first_rank,
-			all_contexts if orientation_flipped else active_contexts, wait_for_host)
-		_render_joker_selectors(second, _second_choices, _second_context, _second_suit, _second_rank,
-			active_contexts if orientation_flipped else all_contexts, wait_for_host)
+		_render_joker_selectors(first, 0, all_contexts if orientation_flipped else active_contexts, wait_for_host)
+		_render_joker_selectors(second, 1, active_contexts if orientation_flipped else all_contexts, wait_for_host)
 	_render_suit(_first, first)
 	_render_suit(_second, second)
 	_apply_orientation(first, second)
@@ -223,7 +218,7 @@ func _update_cursor(display_only: bool) -> void:
 	if not face_down:
 		if targeting_eligible or targeting_half_eligible.has(true):
 			pointer = Control.CURSOR_CROSS
-		elif _drag_hand != null or not interaction_disabled:
+		elif _drag_hand != null or _flip_enabled or not interaction_disabled:
 			pointer = Control.CURSOR_POINTING_HAND
 		elif not targeting_kind.is_empty() or (_hover_enabled and not display_only):
 			pointer = Control.CURSOR_FORBIDDEN
@@ -249,18 +244,25 @@ func _gui_input(event: InputEvent) -> void:
 	if face_down:
 		return
 	if event is InputEventMouseButton and event.pressed:
-		if interaction_disabled and event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT]:
-			_reject_pointer_action()
-			return
-		if event.button_index == MOUSE_BUTTON_LEFT:
-			if targeting_kind == &"half_card":
+		if event.button_index == MOUSE_BUTTON_RIGHT:
+			_on_flip_input(event)
+		elif event.button_index == MOUSE_BUTTON_LEFT:
+			if interaction_disabled or targeting_kind == &"half_card":
 				_reject_pointer_action()
 				return
 			primary_clicked.emit(StringName(card_id))
 			accept_event()
-		elif event.button_index == MOUSE_BUTTON_RIGHT:
-			orientation_requested.emit(StringName(card_id))
-			accept_event()
+
+
+func _on_flip_input(event: InputEvent) -> void:
+	if face_down or not event is InputEventMouseButton or not event.pressed or event.button_index != MOUSE_BUTTON_RIGHT:
+		return
+	if not _flip_enabled:
+		_reject_pointer_action()
+		return
+	# The flip replaces the card widget synchronously, so consume the click first.
+	accept_event()
+	orientation_requested.emit(StringName(card_id))
 
 
 func _reject_pointer_action() -> void:
@@ -287,17 +289,17 @@ func set_sabotage_highlight(enabled: bool) -> void:
 	if _sabotage_highlight == enabled:
 		return
 	_sabotage_highlight = enabled
-	_update_status_tooltip()
+	_update_status_accessibility()
 	_aura.queue_redraw()
 
 
-func _update_status_tooltip() -> void:
-	tooltip_text = ""
+func _update_status_accessibility() -> void:
+	accessibility_description = ""
 	if not face_down:
 		if bool(_card.get("submission_locked", false)):
-			tooltip_text = "Locked for submission this round"
+			accessibility_description = "Locked for submission this round"
 		elif _sabotage_highlight:
-			tooltip_text = "Recently sabotaged"
+			accessibility_description = "Recently sabotaged"
 
 
 func _draw_aura() -> void:
@@ -381,32 +383,35 @@ func _half_text(half: Dictionary) -> String:
 
 
 func _shown_suit(half: Dictionary) -> int:
+	if int(half.get("kind", 0)) == GameTypes.HalfKind.JOKER and int(half.get("effective_suit", -1)) < 0:
+		return int(half.get("joker_suit", HalfCard.DEFAULT_JOKER_SUIT))
 	return int(half.get("joker_suit", half.get("effective_suit", half.get("suit", half.get("base_suit", -1)))))
 
 
-func _shown_context(half: Dictionary) -> int:
-	return int(half.get("joker_context", half.get("effective_context", half.get("base_context", -1))))
+func _shown_context(half: Dictionary, joker_fallback: int = HalfCard.DEFAULT_JOKER_CONTEXT) -> int:
+	if int(half.get("kind", 0)) != GameTypes.HalfKind.JOKER:
+		return int(half.get("effective_context", half.get("base_context", -1)))
+	var contexts := GameTypes.Context.values()
+	var chosen_context := int(half.get("joker_context", -1))
+	if chosen_context in contexts:
+		return chosen_context
+	var effective_context := int(half.get("effective_context", -1))
+	return effective_context if effective_context in contexts else joker_fallback
 
 
 func _render_suit(icon: TextureRect, half: Dictionary) -> void:
 	var suit := _shown_suit(half)
 	icon.texture = suit_icons[suit] if suit >= 0 and suit < suit_icons.size() else null
-	icon.tooltip_text = GameTypes.suit_name(suit) if icon.texture != null else ""
+	icon.accessibility_name = GameTypes.suit_name(suit) if icon.texture != null else ""
 	var icon_width := 29.0 if _select_in_place else 18.0
 	if int(half.get("kind", 0)) == GameTypes.HalfKind.JOKER:
 		icon_width = 21.0 if _select_in_place else 14.0
 	icon.custom_minimum_size = Vector2.ONE * icon_width if icon.texture != null else Vector2.ZERO
 
 
-func _suit_names() -> Array[String]:
-	return [
-		GameTypes.suit_name(GameTypes.Suit.MOUNTAIN),
-		GameTypes.suit_name(GameTypes.Suit.CLOUD),
-		GameTypes.suit_name(GameTypes.Suit.SEA),
-	]
-
-
 func _half_rank(half: Dictionary) -> int:
+	if int(half.get("kind", 0)) == GameTypes.HalfKind.JOKER and int(half.get("effective_suit", -1)) < 0:
+		return int(half.get("joker_rank", HalfCard.DEFAULT_JOKER_RANK))
 	return int(half.get("joker_rank", half.get("effective_rank", half.get("rank", half.get("base_rank", 0)))))
 
 
@@ -415,7 +420,7 @@ func _render_rank_art(container: HBoxContainer, rank: int) -> void:
 		container.remove_child(child)
 		child.queue_free()
 	var digits := str(clampi(rank, 0, 10))
-	container.tooltip_text = "Rank %d" % rank
+	container.accessibility_name = "Rank %d" % rank
 	for digit in digits:
 		var texture_rect := TextureRect.new()
 		texture_rect.name = "Digit%s" % digit
@@ -503,41 +508,81 @@ func _apply_joker_choices(first: Dictionary, second: Dictionary, choices: Array)
 		if int(half.get("kind", 0)) == GameTypes.HalfKind.JOKER:
 			half["joker_context"] = int(raw_choice.get("context", 0))
 			half["joker_suit"] = int(raw_choice.get("suit", 0))
-			half["joker_rank"] = int(raw_choice.get("rank", half.get("joker_rank", 0)))
+			half["joker_rank"] = int(raw_choice.get("rank", _half_rank(half)))
+
+
+func _apply_default_joker_context(half: Dictionary, primary: int, active_contexts: Array) -> void:
+	if (
+		int(half.get("kind", 0)) == GameTypes.HalfKind.JOKER and not half.has("joker_suit")
+		and _shown_context(half, -1) not in active_contexts
+	):
+		half["joker_context"] = primary
 
 
 func _render_joker_selectors(
-	half: Dictionary, choices: Control, context: OptionButton, suit: OptionButton,
-	rank: OptionButton, allowed_contexts: Array, disabled: bool
+	half: Dictionary, half_index: int, allowed_contexts: Array, disabled: bool
 ) -> void:
 	if int(half.get("kind", 0)) != GameTypes.HalfKind.JOKER:
 		return
+	var choices := _first_choices if half_index == 0 else _second_choices
+	var context := _first_context if half_index == 0 else _second_context
+	var suit := _first_suit if half_index == 0 else _second_suit
+	var rank := _first_rank if half_index == 0 else _second_rank
+	if rank.item_count == 0:
+		_populate_joker_icons(context, GameIcons.CONTEXT_NAMES, GameIcons.context, half_index, &"context")
+		_populate_joker_icons(suit, GameIcons.SUIT_NAMES, GameIcons.suit, half_index, &"suit")
+		rank.add_item("No rank")
+		for value in range(1, 11):
+			rank.add_item(str(value))
+		rank.item_selected.connect(_on_joker_choice_input.bind(half_index, &"rank"))
+		rank.accessibility_name = "Joker rank"
+		rank.accessibility_description = "Counts toward hand shapes"
 	choices.show()
-	context.clear()
-	for context_id: int in allowed_contexts:
-		context.add_icon_item(GameIcons.context(context_id), GameTypes.context_name(context_id), context_id)
-		context.get_popup().set_item_icon_max_width(context.item_count - 1, 22)
 	var chosen_suit := _shown_suit(half)
 	var chosen_context := _shown_context(half)
-	context.select(context.get_item_index(chosen_context) if chosen_suit >= 0 else -1)
-	context.text = "Context" if context.selected == -1 else ""
-	suit.select(chosen_suit)
+	_shown_joker_contexts[half_index] = chosen_context
+	var editable := not disabled and not allowed_contexts.is_empty()
+	_render_joker_icons(context, chosen_context, allowed_contexts, editable)
+	_render_joker_icons(suit, chosen_suit, GameTypes.Suit.values(), editable)
 	var chosen_rank := _half_rank(half)
 	rank.select(chosen_rank)
-	if chosen_suit < 0:
-		suit.text = "Suit"
-	else:
-		suit.text = ""
-	if chosen_rank == 0:
-		rank.text = "Rank"
-	context.tooltip_text = "Joker context" if chosen_suit < 0 else "Joker context · " + GameTypes.context_name(chosen_context)
-	if chosen_suit >= 0 and context.selected == -1:
-		context.tooltip_text += " is inactive. Choose an active context for the top half."
-	suit.tooltip_text = "Joker suit" if chosen_suit < 0 else "Joker suit · " + GameTypes.suit_name(chosen_suit)
-	rank.tooltip_text = "Joker rank · counts toward hand shapes"
-	context.disabled = disabled or allowed_contexts.is_empty()
-	suit.disabled = context.disabled
-	rank.disabled = context.disabled
+	rank.text = "Rank" if chosen_rank == 0 else str(chosen_rank)
+	rank.disabled = not editable
+
+
+func _populate_joker_icons(
+	row: HBoxContainer, names: Array, icon_for: Callable, half_index: int, field: StringName
+) -> void:
+	var group := ButtonGroup.new()
+	for index in names.size():
+		var button := Button.new()
+		button.name = names[index]
+		button.accessibility_name = names[index]
+		button.icon = icon_for.call(index)
+		button.expand_icon = true
+		button.flat = true
+		button.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		button.custom_minimum_size = Vector2(26, 26)
+		button.add_theme_constant_override("icon_max_width", 22)
+		button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		button.toggle_mode = true
+		button.button_group = group
+		button.gui_input.connect(_on_flip_input)
+		button.pressed.connect(_on_joker_choice_input.bind(index, half_index, field))
+		row.add_child(button)
+
+
+func _render_joker_icons(row: HBoxContainer, selected: int, allowed: Array, editable: bool) -> void:
+	var selected_available := selected in allowed
+	for value in row.get_child_count():
+		var button: Button = row.get_child(value)
+		var available := value in allowed
+		button.disabled = not editable or not available
+		button.set_pressed_no_signal(value == selected)
+		if button.disabled:
+			button.self_modulate.a = 0.68 if value == selected else 0.32
+		else:
+			button.self_modulate.a = 1.0 if not selected_available or value == selected else 0.50
 
 
 func _apply_orientation(first: Dictionary, second: Dictionary) -> void:
@@ -562,9 +607,11 @@ func _place_half(
 	var suit_x := rank_x + rank_size.x + gap if is_top else rank_x - gap - suit_size.x
 	_place_corner_mark(rank_art, preset, Rect2(rank_x, row_y, rank_size.x, row_height))
 	_place_corner_mark(suit, preset, Rect2(suit_x, row_y, suit_size.x, row_height))
-	var choice_edge := 0.34 if is_top else 0.61
+	var choice_edge := 0.29 if is_top else 0.70
 	choices.anchor_top = choice_edge
 	choices.anchor_bottom = choice_edge
+	choices.offset_top = -28.0
+	choices.offset_bottom = 28.0
 	if targeting_kind == &"half_card":
 		_load_half_outlines()
 		hit_area.anchor_top = 0.0
@@ -604,42 +651,32 @@ func _place_corner_mark(mark: Control, preset: int, rect: Rect2) -> void:
 	mark.offset_bottom = rect.end.y
 
 
-func _populate_choices(button: OptionButton, values: Array, icon_for: Callable) -> void:
-	if button.item_count > 0:
-		return
-	button.add_theme_constant_override("icon_max_width", 22)
-	var menu := button.get_popup()
-	for index in values.size():
-		button.add_icon_item(icon_for.call(index), str(values[index]))
-		menu.set_item_icon_max_width(index, 22)
+func _on_joker_choice_input(value: int, half_index: int, field: StringName) -> void:
+	var context_row := _first_context if half_index == 0 else _second_context
+	var suit_row := _first_suit if half_index == 0 else _second_suit
+	var rank_menu := _first_rank if half_index == 0 else _second_rank
+	var context := value if field == &"context" else _selected_joker_icon(context_row, _shown_joker_contexts[half_index])
+	var suit := value if field == &"suit" else _selected_joker_icon(suit_row, GameTypes.Suit.MOUNTAIN)
+	var rank := value if field == &"rank" else rank_menu.selected
+	joker_choice_changed.emit(StringName(card_id), half_index, context, suit, rank)
 
 
-func _on_first_context_selected(index: int) -> void:
-	joker_choice_changed.emit(StringName(card_id), 0, _first_context.get_item_id(index), maxi(0, _first_suit.selected), _first_rank.selected)
+func _selected_joker_icon(row: HBoxContainer, fallback: int) -> int:
+	for index in row.get_child_count():
+		if row.get_child(index).button_pressed:
+			return index
+	return fallback
 
 
-func _on_first_suit_selected(index: int) -> void:
-	joker_choice_changed.emit(StringName(card_id), 0, _selected_joker_context(_first_context), index, _first_rank.selected)
+func joker_choice_button(half_index: int, field: StringName, value: int) -> Button:
+	var row := _first_context if half_index == 0 else _second_context
+	if field == &"suit":
+		row = _first_suit if half_index == 0 else _second_suit
+	return row.get_child(value) as Button if value >= 0 and value < row.get_child_count() else null
 
 
-func _on_first_rank_selected(index: int) -> void:
-	joker_choice_changed.emit(StringName(card_id), 0, _selected_joker_context(_first_context), maxi(0, _first_suit.selected), index)
-
-
-func _on_second_context_selected(index: int) -> void:
-	joker_choice_changed.emit(StringName(card_id), 1, _second_context.get_item_id(index), maxi(0, _second_suit.selected), _second_rank.selected)
-
-
-func _on_second_suit_selected(index: int) -> void:
-	joker_choice_changed.emit(StringName(card_id), 1, _selected_joker_context(_second_context), index, _second_rank.selected)
-
-
-func _on_second_rank_selected(index: int) -> void:
-	joker_choice_changed.emit(StringName(card_id), 1, _selected_joker_context(_second_context), maxi(0, _second_suit.selected), index)
-
-
-func _selected_joker_context(context: OptionButton) -> int:
-	return context.get_selected_id() if context.selected >= 0 else _joker_default_context
+func joker_rank_picker(half_index: int) -> OptionButton:
+	return _first_rank if half_index == 0 else _second_rank
 
 
 func _on_move_left_pressed() -> void:

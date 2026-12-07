@@ -237,7 +237,7 @@ func test_round_cleanup_clears_resolved_views() -> void:
 	assert_true(state.players[&"one"].submitted_card_views.is_empty())
 
 
-func test_joker_manipulation_is_legal_and_skips_only_the_joker_half() -> void:
+func test_suit_imprint_affects_both_halves_including_a_joker() -> void:
 	var state := _hand_play_state(77)
 	var joker := _joker_card(&"fixture-joker", state.active_context)
 	state.players[&"one"].hand[0] = joker
@@ -261,11 +261,54 @@ func test_joker_manipulation_is_legal_and_skips_only_the_joker_half() -> void:
 
 	assert_true(committed.accepted)
 	assert_true(joker.first.is_joker())
-	assert_eq(joker.first.effective_rank(), 0)
-	assert_eq(joker.first.effective_suit(), HalfCardState.NO_SUIT)
+	assert_eq(joker.first.effective_rank(), 1)
+	assert_eq(joker.first.effective_suit(), GameTypes.Suit.SEA)
 	assert_eq(joker.second.effective_suit(), GameTypes.Suit.SEA)
 	assert_false(state.players[&"one"].ability_hand.has(ability))
 	assert_true(state.players[&"one"].pending_manipulation.is_empty())
+
+
+func test_suit_exchange_atomically_uses_a_targeted_joker_draft() -> void:
+	var state := _hand_play_state(78)
+	var player: PlayerState = state.players[&"one"]
+	var card := _joker_card(&"fixture-joker", state.active_context)
+	player.hand[0] = card
+	for definition in AbilityCatalog.manipulation_definitions(1):
+		if definition.id == &"suit_exchange":
+			player.ability_hand[0].definition = definition
+			break
+	var ability := player.ability_hand[0]
+	var controller := MatchController.new(state)
+	assert_true(controller.submit(GameCommand.new(
+		&"begin", &"one", CommandKinds.STAGE_MANIPULATION, {"copy_id": ability.copy_id}
+	), 10).accepted)
+	var original_suit := card.second.effective_suit()
+	var chosen_suit := (original_suit + 1) % 3
+	var prep := {"card_id": str(card.card_id), "half_index": 0,
+		"context": state.active_context, "suit": chosen_suit, "rank": 8}
+	var payload := {"choices": {"halves": [
+		{"card_id": str(card.card_id), "half_index": 0},
+		{"card_id": str(card.card_id), "half_index": 1},
+	]}, "joker_choices": [prep]}
+	var spoofed := payload.duplicate(true)
+	spoofed.joker_choices[0]["card_id"] = "not-targeted"
+	var rejected := controller.submit(GameCommand.new(
+		&"reject", &"one", CommandKinds.COMMIT_MANIPULATION, spoofed
+	), 11)
+	assert_eq(rejected.error_code, &"invalid_manipulation_joker_target")
+	assert_eq(card.first.effective_rank(), 1)
+	assert_true(player.ability_hand.has(ability))
+
+	var result := controller.submit(GameCommand.new(
+		&"commit", &"one", CommandKinds.COMMIT_MANIPULATION, payload
+	), 12)
+	assert_true(result.accepted)
+	assert_true(card.first.is_joker())
+	assert_eq(card.first.effective_context(), state.active_context)
+	assert_eq(card.first.effective_rank(), 8)
+	assert_eq(card.first.effective_suit(), original_suit)
+	assert_eq(card.second.effective_suit(), chosen_suit)
+	assert_false(player.ability_hand.has(ability))
 
 
 func test_explicit_lock_preserves_invalid_draft_but_timeout_defaults_it_to_pass() -> void:

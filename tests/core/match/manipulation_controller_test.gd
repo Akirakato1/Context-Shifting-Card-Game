@@ -199,7 +199,7 @@ func test_locked_or_out_of_phase_manipulation_rejects() -> void:
 	)
 
 
-func test_random_effect_skips_joker_but_changes_ordinary_partner_and_consumes() -> void:
+func test_random_effect_rerolls_both_joker_and_ordinary_halves() -> void:
 	var state := _state(217)
 	var card := _mixed_joker_card(&"mixed-random")
 	state.players[&"one"].hand[0] = card
@@ -207,6 +207,7 @@ func test_random_effect_skips_joker_but_changes_ordinary_partner_and_consumes() 
 	var probe := RandomSource.new(0)
 	probe.restore_state_token(state.rng.state_token())
 	var allowed: Array = ability.definition.effect_parameters.ranks
+	var expected_joker_rank: int = allowed[probe.pick_index(allowed.size())]
 	var expected_rank: int = allowed[probe.pick_index(allowed.size())]
 	var expected_rng_token := probe.state_token()
 	var controller := MatchController.new(state)
@@ -218,7 +219,7 @@ func test_random_effect_skips_joker_but_changes_ordinary_partner_and_consumes() 
 
 	assert_true(committed.accepted)
 	assert_true(card.first.is_joker())
-	assert_eq(card.first.effective_rank(), 0)
+	assert_eq(card.first.effective_rank(), expected_joker_rank)
 	assert_eq(card.second.effective_rank(), expected_rank)
 	assert_ne(card.second.effective_rank(), card.second.base_rank)
 	assert_eq(state.rng.state_token(), expected_rng_token)
@@ -247,7 +248,7 @@ func test_cycle_direction_is_read_once_and_changes_persist_without_retroactivity
 	assert_eq(card.second.effective_context(), second_after)
 
 
-func test_cycle_and_mirror_allow_complete_joker_noop_and_consume() -> void:
+func test_cycle_and_mirror_change_both_joker_halves() -> void:
 	for fixture in [
 		{"seed": 219, "id": &"ride_the_cycle"},
 		{"seed": 220, "id": &"mirror_rank"},
@@ -265,8 +266,14 @@ func test_cycle_and_mirror_allow_complete_joker_noop_and_consume() -> void:
 		assert_true(committed.accepted)
 		assert_true(card.first.is_joker())
 		assert_true(card.second.is_joker())
-		assert_eq(card.first.effective_rank(), 0)
-		assert_eq(card.second.effective_rank(), 0)
+		var expected_rank := 10 if fixture.id == &"mirror_rank" else 1
+		assert_eq(card.first.effective_rank(), expected_rank)
+		assert_eq(card.second.effective_rank(), expected_rank)
+		var expected_context := GameTypes.Context.FALL
+		if fixture.id == &"ride_the_cycle":
+			expected_context = posmod(expected_context + state.context_direction, 3)
+		assert_eq(card.first.effective_context(), expected_context)
+		assert_eq(card.second.effective_context(), expected_context)
 		assert_false(state.players[&"one"].ability_hand.has(ability))
 
 

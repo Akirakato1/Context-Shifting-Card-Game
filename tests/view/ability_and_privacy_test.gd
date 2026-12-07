@@ -324,7 +324,7 @@ func test_sabotage_targets_the_opponent_seat_and_clears_on_play() -> void:
 	await _unmount(screen)
 
 
-func test_main_two_buff_can_target_your_own_table_semicircle() -> void:
+func test_main_two_buff_targets_self_by_clicking_the_same_ability_card() -> void:
 	var screen = await _mount(MATCH_SCREEN_PATH)
 	if screen == null:
 		return
@@ -336,25 +336,67 @@ func test_main_two_buff_can_target_your_own_table_semicircle() -> void:
 	var commands: Array[Dictionary] = []
 	screen.intent_requested.connect(func(kind: StringName, payload: Dictionary):
 		commands.append({"kind": kind, "payload": payload}))
-	screen.get_node("AbilityPanel").activate_ability(&"buff-copy")
-	screen.render(model)
+	var panel := screen.get_node("AbilityPanel") as AbilityPanel
+	panel.open_drawer()
+	await Engine.get_main_loop().process_frame
+	var card := panel.get_node("Drawer/Layout/Scroll/Cards").get_child(0) as Control
+	_click_card(card, MOUSE_BUTTON_RIGHT)
 	assert_true(screen.get_node("TargetingOverlay").visible)
-	var targets: Control = screen.get_node("TableAbilityTargets")
-	var point := targets.get_global_transform() * (targets.size * Vector2(965.0 / 1920.0, 678.0 / 1080.0))
-	var motion := InputEventMouseMotion.new()
-	motion.position = point
-	screen.get_viewport().push_input(motion, true)
-	var hovered: Control = screen.get_viewport().gui_get_hovered_control()
-	assert_eq(hovered, targets, "Expected pointer on lower semicircle, got %s" % [
-		str(hovered.get_path()) if hovered != null else "no control",
-	])
-	_mouse_button(screen.get_viewport(), point, MOUSE_BUTTON_LEFT, true)
-	_mouse_button(screen.get_viewport(), point, MOUSE_BUTTON_LEFT, false)
+	var board_point: Vector2 = screen.get_global_transform() * (screen.size * Vector2(965.0 / 1920.0, 678.0 / 1080.0))
+	_mouse_button(screen.get_viewport(), board_point, MOUSE_BUTTON_LEFT, true)
+	_mouse_button(screen.get_viewport(), board_point, MOUSE_BUTTON_LEFT, false)
+	assert_true(commands.is_empty(), "Clicking the former board target keeps the ability open")
+	var seat := screen.get_node("TableLayer/BottomSeat") as PlayerSeat
+	assert_false(seat.is_ability_target())
+	_click_card(seat.get_node("Avatar"), MOUSE_BUTTON_LEFT)
+	assert_true(commands.is_empty(), "The local portrait cannot apply a self-targeted ability")
+	_click_card(card, MOUSE_BUTTON_LEFT)
 	assert_eq(commands, [{
 		"kind": &"play_public_ability",
 		"payload": {"copy_id": "buff-copy", "target_player_id": "p1",
 			"choices": {"target_player_id": ["p1"]}},
 	}])
+	await _unmount(screen)
+
+
+func test_main_two_nerf_can_click_the_right_portrait_with_the_drawer_open() -> void:
+	var screen = await _mount(MATCH_SCREEN_PATH)
+	if screen == null:
+		return
+	var model := _active_model(4)
+	model.private_staging.hand_locked = true
+	model.private_abilities = [{"copy_id": "nerf-copy", "ability_id": "family_nerf"}]
+	model.ability_catalog = AbilityCatalog.public_catalog({})
+	for index in [2, 3]:
+		var player: Dictionary = model.players[1].duplicate()
+		player.player_id = "p%d" % (index + 1)
+		player.seat_index = index
+		model.players.append(player)
+	screen.render(model)
+	var commands: Array[Dictionary] = []
+	screen.intent_requested.connect(func(kind: StringName, payload: Dictionary):
+		commands.append({"kind": kind, "payload": payload}))
+	var panel := screen.get_node("AbilityPanel") as AbilityPanel
+	panel.open_drawer()
+	await Engine.get_main_loop().process_frame
+	var card := panel.get_node("Drawer/Layout/Scroll/Cards").get_child(0) as Control
+	var seat := screen.get_node("TableLayer/RightSeat") as PlayerSeat
+	var portrait := seat.get_node("Avatar") as Control
+	var original_position := portrait.get_global_rect().position
+	_click_card(card, MOUSE_BUTTON_RIGHT)
+	await Engine.get_main_loop().process_frame
+	assert_true(panel.get_node("Drawer").visible, "Keep the primed card available for self-targeting")
+	assert_true(seat.is_ability_target())
+	_click_card(portrait, MOUSE_BUTTON_LEFT)
+	assert_eq(commands, [{
+		"kind": &"play_public_ability",
+		"payload": {"copy_id": "nerf-copy", "target_player_id": "p4",
+			"choices": {"target_player_id": ["p4"]}},
+	}])
+	screen.handle_command_result(&"play_public_ability", true, &"", 4)
+	await Engine.get_main_loop().process_frame
+	assert_true(panel.get_node("Drawer").visible)
+	assert_eq(portrait.get_global_rect().position, original_position)
 	await _unmount(screen)
 
 
@@ -512,7 +554,8 @@ func test_fixed_targeting_auto_commits_after_final_required_choice() -> void:
 	assert_true(overlay.visible)
 	assert_eq(overlay.current_step_index(), 1)
 	var buttons: Array[Node] = overlay.get_node("Panel/Layout/Options").get_children()
-	assert_eq(buttons.map(func(button): return button.tooltip_text), ["Mountain", "Cloud", "Sea"])
+	assert_eq(buttons.map(func(button): return button.accessibility_name), ["Mountain", "Cloud", "Sea"])
+	assert_true(buttons.all(func(button): return button.tooltip_text.is_empty()))
 	assert_true(buttons.all(func(button): return button.icon != null and button.text.is_empty()))
 	if buttons.size() == 3:
 		buttons[2].pressed.emit()
@@ -652,6 +695,9 @@ func test_ability_drawer_expands_individual_descriptions_and_switches_all_with_t
 	var all_eyes := panel.get_node_or_null("DetailsMode") as Button
 	assert_true(eye != null and all_eyes != null)
 	if eye != null and all_eyes != null:
+		assert_true(eye.tooltip_text.is_empty() and all_eyes.tooltip_text.is_empty())
+		assert_eq(eye.accessibility_name, "Show ability description")
+		assert_eq(all_eyes.accessibility_name, "Show all ability descriptions")
 		var activations: Array[StringName] = []
 		panel.ability_activated.connect(func(copy_id: StringName, _ability: Dictionary): activations.append(copy_id))
 		var compact_height := first.size.y
@@ -661,12 +707,35 @@ func test_ability_drawer_expands_individual_descriptions_and_switches_all_with_t
 		assert_false(second_rules.visible)
 		assert_true(first.size.y > compact_height)
 		assert_true(activations.is_empty())
+		assert_true(first.tooltip_text.is_empty() and first_rules.tooltip_text.is_empty())
+		assert_eq(eye.accessibility_name, "Hide ability description")
 		panel.render(_abilities(), 2, _catalog(), false)
 		assert_true(first_rules.visible, "A snapshot preserves a locally expanded description")
 		all_eyes.button_pressed = true
 		assert_true(first_rules.visible and second_rules.visible)
 		all_eyes.button_pressed = false
 		assert_false(first_rules.visible or second_rules.visible)
+	await _unmount(panel)
+
+
+func test_discard_rejection_stays_visible_until_retry_without_a_tooltip() -> void:
+	var panel: AbilityPanel = await _mount(ABILITY_PANEL_PATH)
+	if panel == null:
+		return
+	panel.render(_abilities(), 5, _catalog(), false, 2)
+	panel._toggle_keep(&"manip-copy")
+	panel._toggle_keep(&"field-copy")
+	var confirm: Button = panel.get_node("Drawer/Layout/ConfirmKeep")
+	var prompt: Label = panel.get_node("Drawer/Layout/DiscardPrompt")
+	confirm.pressed.emit()
+	assert_eq(confirm.text, "CONFIRMING…")
+	panel.discard_rejected(&"wrong_discard_count")
+	assert_eq(confirm.text, "TRY CONFIRMING AGAIN")
+	assert_true(confirm.tooltip_text.is_empty())
+	assert_true(prompt.is_visible_in_tree() and prompt.text.contains("wrong discard count"))
+	confirm.pressed.emit()
+	assert_eq(confirm.text, "CONFIRMING…")
+	assert_false(prompt.text.contains("wrong discard count"))
 	await _unmount(panel)
 
 
@@ -993,6 +1062,8 @@ func _control_tree_text(root: Node) -> String:
 		elif node is RichTextLabel:
 			parts.append(node.get_parsed_text())
 		parts.append(str(node.tooltip_text))
+		parts.append(str(node.accessibility_name))
+		parts.append(str(node.accessibility_description))
 		for metadata_key in node.get_meta_list():
 			parts.append(str(node.get_meta(metadata_key)))
 	return "\n".join(parts)

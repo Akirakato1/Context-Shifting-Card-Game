@@ -13,6 +13,7 @@ const ScorePreview := preload("res://src/view/match/score_preview.gd")
 const ScoringReference := preload("res://src/view/app/scoring_reference.gd")
 const GameTypes := preload("res://src/core/common/game_types.gd")
 const CardFactory := preload("res://src/core/cards/card_factory.gd")
+const ManipulationResolver = preload("res://src/core/abilities/manipulation_resolver.gd")
 const HalfCard := preload("res://src/core/cards/half_card_state.gd")
 const AbilityDeckState := preload("res://src/core/abilities/ability_deck_state.gd")
 const Rational := preload("res://src/core/common/rational.gd")
@@ -32,7 +33,9 @@ const HAND_SLOT_HEIGHT := 312.0
 const STAGED_CARD_LIFT := 20.0
 const SABOTAGE_HIGHLIGHT_SECONDS := 4.5
 
-class ScoreValue extends Label:
+class ScoreClause extends HBoxContainer:
+	var name_label: Label
+	var value_label: Label
 	var rows: Array = []
 
 	func _make_custom_tooltip(_text: String) -> Object:
@@ -43,15 +46,17 @@ class ScoreValue extends Label:
 		table.add_theme_constant_override("h_separation", 18)
 		table.add_theme_constant_override("v_separation", 3)
 		panel.add_child(table)
+		var font := value_label.get_theme_font("font")
+		var color := value_label.get_theme_color("font_color")
 		for row: Array in rows:
-			var term := GameIcons.label(get_theme_font("font"), 18, get_theme_color("font_color"), false)
+			var term := GameIcons.label(font, 18, color, false)
 			GameIcons.write(term, str(row[0]))
 			var value := Label.new()
 			value.text = row[1]
 			value.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 			table.add_child(term)
 			table.add_child(value)
-			value.add_theme_font_override("font", get_theme_font("font"))
+			value.add_theme_font_override("font", font)
 			value.add_theme_font_size_override("font_size", 18)
 		return panel
 
@@ -91,10 +96,9 @@ var _target_kind: StringName = &""
 var _target_eligible: Array = []
 var _target_selected: Array = []
 var _ability_focus_held := false
-var _authoritative_staging_signature := ""
+var _authoritative_staging_signature: Array = []
 var _score_preview := ScorePreview.new()
-var _score_labels: Dictionary[String, Label] = {}
-var _score_values: Dictionary = {}
+var _score_clauses: Dictionary[String, ScoreClause] = {}
 var _sort_key := -2
 var _rank_sort_ascending := true
 var _hand_drag_card: StringName
@@ -104,6 +108,8 @@ var _hand_drop_accepted := false
 var _hand_slide: Tween
 @export var table_cockpit := false
 @export var score_font: Font
+
+@onready var score_effects: ScrollContainer = $ScoreEffects
 var show_placeholder_guides := true
 
 @onready var _status: Label = $Status
@@ -131,6 +137,9 @@ var show_placeholder_guides := true
 
 
 func _ready() -> void:
+	if OS.has_feature("web") and score_font is SystemFont:
+		score_font = ThemeDB.get_fallback_font()
+		_main_ready.add_theme_font_override("font", score_font)
 	resized.connect(_position_phase_content)
 	_build_start_keypads()
 	set_process_input(table_cockpit)
@@ -167,7 +176,7 @@ func _build_start_keypads() -> void:
 		var heading := TextureRect.new()
 		heading.name = "Heading"
 		heading.texture = GameIcons.context(context)
-		heading.tooltip_text = context_name
+		heading.accessibility_name = context_name
 		heading.custom_minimum_size.y = 24
 		heading.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		heading.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
@@ -184,7 +193,7 @@ func _build_start_keypads() -> void:
 				var button := Button.new()
 				button.name = "Count%d" % amount
 				button.text = str(amount)
-				button.tooltip_text = "Draw %d from %s" % [amount, context_name]
+				button.accessibility_name = "Draw %d from %s" % [amount, context_name]
 				button.custom_minimum_size = Vector2(34, 32)
 				button.theme_type_variation = &"DrawPileKey"
 				if table_cockpit:
@@ -316,7 +325,7 @@ func render(model: Dictionary) -> void:
 		_discard_acknowledged = false
 		_staged.clear()
 		_staged_order.clear()
-		_authoritative_staging_signature = ""
+		_authoritative_staging_signature.clear()
 		if next_phase == PHASE_START:
 			_start_ready_requested = false
 			for context in _start_counts:
@@ -383,7 +392,6 @@ func note_draw_timeout(round_number: int, automatic_halves: int) -> void:
 func click_card(card_id: StringName) -> void:
 	if _targeting:
 		if _target_kind in [&"card", &"full_card"] and str(card_id) in _target_eligible:
-			interaction_sound.emit(&"select")
 			card_target_requested.emit(card_id)
 		return
 	if (
@@ -424,7 +432,6 @@ func choose_half(card_id: StringName, half_index: int) -> void:
 	if _targeting:
 		var target := {"card_id": str(card_id), "half_index": half_index}
 		if _target_kind == &"half_card" and target in _target_eligible:
-			interaction_sound.emit(&"select")
 			half_target_requested.emit(card_id, half_index)
 		return
 	if not _staged.has(card_id) or half_index < 0 or half_index > 1:
@@ -452,17 +459,22 @@ func set_joker_choice(card_id: StringName, half_index: int, context: int, suit: 
 	var chosen_rank := shown.z if rank == -1 else rank
 	if (
 		not HalfCard.joker_choice_error(context, suit, chosen_rank).is_empty()
-		or (half_index == _top_half(card_id) and context not in _active_contexts())
+		or (half_index == _top_half(card_id) and context != shown.x and context not in _active_contexts())
 	):
 		interaction_sound.emit(&"invalid")
 		return
 	var choice := Vector3i(context, suit, chosen_rank)
 	var key := _joker_key(card_id, half_index, half)
-	var host: Vector3i = _joker_drafts.get(key, {}).get("host", shown)
-	if choice == host:
+	var draft: Dictionary = _joker_drafts.get(key, {})
+	var host: Vector3i = draft.get("host", shown)
+	var host_is_default: bool = draft.get("host_is_default", not half.has("joker_suit"))
+	if choice == host and not host_is_default:
 		_joker_drafts.erase(key)
 	else:
-		_joker_drafts[key] = {"host": host, "choice": choice}
+		_joker_drafts[key] = {"host": host, "choice": choice, "host_is_default": host_is_default}
+	for pick: Dictionary in _staged.get(card_id, {}).get("joker_choices", []):
+		if int(pick.half_index) == half_index:
+			pick.merge({"context": context, "suit": suit, "rank": chosen_rank}, true)
 	_render_hand_play()
 
 
@@ -476,20 +488,11 @@ func _can_configure_jokers() -> bool:
 func right_click_card(card_id: StringName) -> void:
 	if not _hand_cards.has(card_id):
 		return
-	var card: Dictionary = _hand_cards[card_id]
-	var incoming_half := 1 - _top_half(card_id)
-	if table_cockpit:
-		if _targeting or _ability_focus_held or _hand_is_locked() or _input_locked or _hand_command_pending():
-			interaction_sound.emit(&"invalid")
-			return
-	if (table_cockpit or _is_joker(_card_half(card, incoming_half))) and not _half_index_is_eligible(card, incoming_half):
-		_show_hand_feedback("That half is outside the active contexts.")
+	if not _can_sort_hand():
 		interaction_sound.emit(&"invalid")
 		return
-	if table_cockpit and _staged.has(card_id):
-		_staged[card_id]["half_index"] = incoming_half
+	_orient_card(card_id, 1 - _top_half(card_id))
 	_status.text = ""
-	_orientations[card_id] = not bool(_orientations.get(card_id, false))
 	interaction_sound.emit(&"flip")
 	_render_hand_play()
 	hand_card_flipped.emit(card_id, _top_half(card_id))
@@ -499,14 +502,10 @@ func sort_hand(context: int = -1) -> bool:
 	if not _can_sort_hand():
 		return false
 	_sort_key = context
-	var kept_orientation := false
 	if _sort_key >= 0:
 		for card_id in _hand_order:
-			if not _orient_for_context_sort(card_id):
-				kept_orientation = true
+			_orient_for_context_sort(card_id)
 	_apply_hand_sort()
-	if kept_orientation:
-		_show_hand_feedback("Some cards stayed in place because the other half is inactive.")
 	return true
 
 
@@ -535,25 +534,27 @@ func _apply_hand_sort() -> void:
 		_render_hand_play()
 
 
-func _orient_for_context_sort(card_id: StringName) -> bool:
+func _orient_for_context_sort(card_id: StringName) -> void:
 	if card_id == _tutorial_flip_card:
-		return true
+		return
 	var card: Dictionary = _hand_cards[card_id]
 	var top := _top_half(card_id)
 	var other := 1 - top
 	if _half_matches_sort_context(_card_half(card, top)) or not _half_matches_sort_context(_card_half(card, other)):
-		return true
-	if (_staged.has(card_id) or _is_joker(_card_half(card, other))) and not _half_index_is_eligible(card, other):
-		return false
+		return
+	_orient_card(card_id, other)
+
+
+func _orient_card(card_id: StringName, top_half: int) -> void:
+	_orientations[card_id] = top_half == 1
 	if _staged.has(card_id):
-		_staged[card_id]["half_index"] = other
-	_orientations[card_id] = other == 1
-	return true
+		# The hand render drops an invalid staged half and updates the deadline draft.
+		_staged[card_id]["half_index"] = top_half
 
 
 func _half_matches_sort_context(half: Dictionary) -> bool:
 	if _is_joker(half):
-		return int(half.get("joker_context", -1)) == _sort_key
+		return _joker_values(half).x == _sort_key
 	return int(half.get("effective_context", half.get("base_context", -1))) == _sort_key
 
 
@@ -771,10 +772,10 @@ func observation_state() -> Dictionary:
 		var choices: Array = []
 		for index in 2:
 			var half := _card_half(card, index)
-			if int(half.get("joker_suit", -1)) >= 0:
+			if _is_joker(half):
+				var values := _joker_values(half)
 				choices.append({
-					"half_index": index, "context": half.joker_context, "suit": half.joker_suit,
-					"rank": int(half.get("joker_rank", 0)),
+					"half_index": index, "context": values.x, "suit": values.y, "rank": values.z,
 				})
 		if not choices.is_empty():
 			mimics.append({"card_id": str(id), "half_index": half_index, "joker_choices": choices})
@@ -791,6 +792,41 @@ func has_staged_card(card_id: StringName) -> bool:
 
 func staged_selection(card_id: StringName) -> Dictionary:
 	return _staged.get(card_id, {}).duplicate(true)
+
+
+func draw_quantity(context: int) -> int:
+	return int(_start_counts.get(context, 0))
+
+
+func draw_quantity_button(context: int, amount: int) -> Button:
+	return _start_keys[context][amount - 1]
+
+
+func manipulation_joker_choices(targets: Dictionary) -> Array:
+	var choices: Array = []
+	for id: StringName in _hand_cards:
+		for half_index in 2:
+			var half := _card_half(_hand_cards[id], half_index)
+			if not _joker_drafts.has(_joker_key(id, half_index, half)):
+				continue
+			if ManipulationResolver.targets_half(targets, id, half_index):
+				var values := _joker_values(half)
+				choices.append({
+					"card_id": str(id), "half_index": half_index, "context": values.x,
+					"suit": values.y, "rank": values.z,
+				})
+	return choices
+
+
+func accept_manipulation_joker_choices(choices: Array) -> void:
+	for choice: Dictionary in choices:
+		var id := StringName(choice.card_id)
+		var half := _card_half(_hand_cards.get(id, {}), choice.half_index)
+		_joker_drafts.erase(_joker_key(id, choice.half_index, half))
+
+
+func joker_draft_values(card_id: StringName, half_index: int) -> Vector3i:
+	return _joker_values(_card_half(_hand_cards.get(card_id, {}), half_index))
 
 
 func mark_sabotaged_cards(card_ids: Array) -> void:
@@ -987,15 +1023,10 @@ func _render_hand_play() -> void:
 		for card_id in _staged.keys():
 			var card: Dictionary = _hand_cards[card_id]
 			var selection: Dictionary = _staged[card_id]
-			var scoring_half := int(selection.half_index)
-			if bool(card.get("submission_locked", false)) or (
-				(_is_joker(_card_half(card, scoring_half)) or int(_model.get("phase_deadline_msec", -1)) >= 0)
-				and not _half_index_is_eligible(card, scoring_half)
-			):
+			selection["joker_choices"] = _default_joker_choices(card, selection.get("joker_choices", []))
+			if not _can_keep_staged_pick(selection):
 				_staged.erase(card_id)
 				_staged_order.erase(card_id)
-				continue
-			selection["joker_choices"] = _default_joker_choices(card, selection.get("joker_choices", []))
 	var flip_card := StringName(_model.get("tutorial", {}).get("flip_card_id", ""))
 	if flip_card != _tutorial_flip_card:
 		_tutorial_flip_card = flip_card
@@ -1076,6 +1107,10 @@ func _apply_observed_hand_order() -> void:
 
 func _load_private_hand() -> bool:
 	var cards: Array = _model.get("private_hand", [])
+	var active_contexts := _active_contexts()
+	var default_context := int(_model.get("active_context", active_contexts[0]))
+	if default_context not in active_contexts:
+		default_context = int(active_contexts[0])
 	var current_ids: Array[StringName] = []
 	var retained_drafts: Dictionary[String, Dictionary] = {}
 	_hand_cards.clear()
@@ -1091,14 +1126,22 @@ func _load_private_hand() -> bool:
 			if int(half.get("kind", 0)) != GameTypes.HalfKind.JOKER:
 				continue
 			var key := _joker_key(card_id, half_index, half)
+			var host_is_default := not half.has("joker_suit")
+			var host := _joker_values(half)
+			if host_is_default and host.x not in active_contexts:
+				host.x = default_context
+			half["joker_context"] = host.x
 			var draft: Dictionary = _joker_drafts.get(key, {})
-			# A snapshot that changes the Joker's authoritative face supersedes its draft.
-			if draft.is_empty() or draft.host != _joker_values(half):
+			# Moving an untouched host default does not supersede a deliberate local choice.
+			if draft.is_empty() or draft.host_is_default != host_is_default:
+				continue
+			if not host_is_default and draft.host != host:
 				continue
 			var choice: Vector3i = draft.choice
 			half["joker_context"] = choice.x
 			half["joker_suit"] = choice.y
 			half["joker_rank"] = choice.z
+			draft["host"] = host
 			retained_drafts[key] = draft
 	_joker_drafts = retained_drafts
 	var changed := current_ids.size() != _hand_order.size()
@@ -1122,13 +1165,26 @@ func _load_private_hand() -> bool:
 func _load_authoritative_staging_if_needed() -> void:
 	var staging: Dictionary = _model.get("private_staging", {})
 	var authoritative: Array = staging.get("staged_submission", [])
-	var signature := JSON.stringify([_host_hand_is_locked(), authoritative])
+	var locked := _host_hand_is_locked()
+	var signature := [locked, authoritative]
 	if signature == _authoritative_staging_signature:
 		return
-	if _authoritative_staging_signature.is_empty() and not _host_hand_is_locked() and staging.get("deadline_submission") is Array:
+	var first_snapshot := _authoritative_staging_signature.is_empty()
+	var updated_by_host := false
+	if not first_snapshot and not locked and not _authoritative_staging_signature[0] and not _model.get("watching", false):
+		var previous: Array = _authoritative_staging_signature[1]
+		var previous_ids := previous.map(_staged_pick_identity)
+		var incoming_ids := authoritative.map(_staged_pick_identity)
+		updated_by_host = incoming_ids == previous_ids or (
+			authoritative.size() < previous.size() and authoritative == previous.filter(_can_keep_staged_pick)
+		)
+	_authoritative_staging_signature = signature.duplicate(true)
+	if updated_by_host:
+		# The render pass prunes the local picks too, while keeping any newer legal edits.
+		return
+	if first_snapshot and not locked and staging.get("deadline_submission") is Array:
 		authoritative = staging.deadline_submission
 		_last_deadline_draft = authoritative.duplicate(true)
-	_authoritative_staging_signature = signature
 	_staged.clear()
 	_staged_order.clear()
 	for selection in authoritative:
@@ -1140,6 +1196,10 @@ func _load_authoritative_staging_if_needed() -> void:
 			_staged[card_id] = selection.duplicate(true)
 			if table_cockpit:
 				_orientations[card_id] = int(selection.get("half_index", 0)) == 1
+
+
+func _staged_pick_identity(selection: Dictionary) -> Array:
+	return [StringName(selection.card_id), int(selection.half_index)]
 
 
 func _make_card_widget(
@@ -1174,6 +1234,7 @@ func _make_card_widget(
 		"joker_editable": _can_configure_jokers(),
 		"joker_edit_pending": _hand_command_pending(),
 		"orientation_flipped": bool(_orientations.get(card_id, false)),
+		"flip_enabled": _can_sort_hand(),
 		"interaction_disabled": (
 			_phase != PHASE_HAND_PLAY or _input_locked or locked or (_targeting and not has_target)
 			or (_ability_focus_held and not has_target)
@@ -1258,8 +1319,8 @@ func _render_cockpit_preview(fixture_preview: Dictionary) -> void:
 	var score: Dictionary = preview.get("score_breakdown", {})
 	var hand_name := _preview_pattern_name(score, "card_hand", "normal", "No Hand")
 	var context_name := _preview_pattern_name(score, "context_hand", "context", "No Context Pattern")
-	_score_labels["Hand"].text = hand_name
-	_score_labels["Context"].text = context_name
+	_score_clauses["Hand"].name_label.text = hand_name
+	_score_clauses["Context"].name_label.text = context_name
 	_set_score_value("Base", str(score.get("base_value", "—")), _base_score_rows(score))
 	_set_score_value("Hand", _preview_factor_text(score, "card_hand"), _factor_score_rows(score, "card_hand"))
 	_set_score_value("Context", _preview_factor_text(score, "context_hand"), _factor_score_rows(score, "context_hand"))
@@ -1270,35 +1331,37 @@ func _render_cockpit_preview(fixture_preview: Dictionary) -> void:
 
 func _build_score_formula() -> void:
 	for key: String in SCORE_COLORS:
-		if key != "Base":
-			_add_formula_label(Label.new(), "=" if key == "Total" else "×", Color.WHITE)
-		if key != "Total":
-			var label := Label.new()
-			label.name = key + "Name"
-			_score_labels[key] = label
-			_add_formula_label(label, key, SCORE_COLORS[key])
-		var number := ScoreValue.new()
-		number.name = key + "Value"
-		number.mouse_filter = Control.MOUSE_FILTER_PASS
-		_score_values[key] = number
-		_add_formula_label(number, "—", SCORE_COLORS[key])
+		if key != "Base" and key != "Total":
+			_add_formula_label(_preview_factors, "Before" + key, "×", Color.WHITE)
+		var clause := ScoreClause.new()
+		clause.name = key
+		clause.mouse_filter = Control.MOUSE_FILTER_PASS
+		clause.add_theme_constant_override("separation", _preview_factors.get_theme_constant("separation"))
+		_preview_factors.add_child(clause)
+		clause.name_label = _add_formula_label(clause, "Name", "=" if key == "Total" else key, SCORE_COLORS[key])
+		clause.value_label = _add_formula_label(clause, "Value", "—", SCORE_COLORS[key])
+		_score_clauses[key] = clause
 
 
-func _add_formula_label(label: Label, text: String, color: Color) -> void:
+func _add_formula_label(parent: Control, node_name: String, text: String, color: Color) -> Label:
+	var label := Label.new()
+	label.name = node_name
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	label.text = text
 	label.add_theme_color_override("font_color", color)
 	label.add_theme_font_size_override("font_size", 22)
 	if score_font != null:
 		label.add_theme_font_override("font", score_font)
-	_preview_factors.add_child(label)
+	parent.add_child(label)
+	return label
 
 
 func _set_score_value(key: String, text: String, rows: Array) -> void:
-	var number: ScoreValue = _score_values[key]
-	number.text = text
-	number.rows = rows
-	number.tooltip_text = "" if rows.is_empty() else key + " contributions"
-	number.mouse_default_cursor_shape = Control.CURSOR_ARROW if rows.is_empty() else Control.CURSOR_HELP
+	var clause := _score_clauses[key]
+	clause.value_label.text = text
+	clause.rows = rows
+	clause.tooltip_text = "" if rows.is_empty() else key + " contributions"
+	clause.mouse_default_cursor_shape = Control.CURSOR_ARROW if rows.is_empty() else Control.CURSOR_HELP
 
 
 func _base_score_rows(score: Dictionary) -> Array:
@@ -1317,7 +1380,7 @@ func _base_score_rows(score: Dictionary) -> Array:
 
 
 func _preview_factor_text(score: Dictionary, factor_id: String) -> String:
-	return "—" if score.is_empty() else _rational_text(score.get(factor_id + "_factor", {}))
+	return "—" if score.is_empty() else ScoringReference.decimal_text(score.get(factor_id + "_factor", {}))
 
 
 func _preview_pattern_name(score: Dictionary, factor_id: String, group: String, empty_name: String) -> String:
@@ -1340,12 +1403,13 @@ func _factor_score_rows(score: Dictionary, factor_id: String) -> Array:
 		var source_id := str(component.get("source_definition_id", component.get("category_id", "")))
 		var name := _ability_score_name(source_id) if field else _hand_score_name(source_id, group)
 		var value: Dictionary = component.get("value", {})
-		rows.append([name, _signed_rational_text(value) if field else _rational_text(value)])
+		var amount := ScoringReference.signed_decimal_text(value) if field else ScoringReference.decimal_text(value)
+		rows.append([name, amount])
 	for modifier: Dictionary in score.get("applied_modifiers", []):
 		if str(modifier.get("factor_id", "")) != factor_id:
 			continue
 		var source_id := str(modifier.get("source_definition_id", modifier.get("category_id", "")))
-		rows.append([_ability_score_name(source_id), _signed_rational_text(modifier.get("delta", {}))])
+		rows.append([_ability_score_name(source_id), ScoringReference.signed_decimal_text(modifier.get("delta", {}))])
 	if rows.size() == 1:
 		rows.append(["No matching pattern", "1"])
 	else:
@@ -1353,7 +1417,7 @@ func _factor_score_rows(score: Dictionary, factor_id: String) -> Array:
 		if _rational_less_than_one(unclamped):
 			var denominator := int(unclamped.denominator)
 			var adjustment := Rational.new(denominator - int(unclamped.numerator), denominator)
-			rows.append(["Minimum factor", _signed_rational_text({
+			rows.append(["Minimum factor", ScoringReference.signed_decimal_text({
 				"numerator": adjustment.numerator, "denominator": adjustment.denominator,
 			})])
 	rows.append(["Factor", _preview_factor_text(score, factor_id)])
@@ -1388,7 +1452,7 @@ func _total_score_rows(score: Dictionary, hand_name: String, context_name: Strin
 		["Field", _preview_factor_text(score, "field")],
 	]
 	if score.has("raw_score"):
-		rows.append(["Exact product", _rational_text(score.raw_score)])
+		rows.append(["Product before rounding", ScoringReference.decimal_text(score.raw_score)])
 	rows.append(["Score (rounded up)", str(score.get("final_score", 0))])
 	return rows
 
@@ -1405,27 +1469,16 @@ func _factor_summary(breakdown: Dictionary, factor_id: String) -> String:
 	var terms: Array[String] = []
 	for component in breakdown.get(factor_id + "_components", []):
 		terms.append("%s %s" % [str(component.get("category_id", "")).replace("_", " ").capitalize(),
-			_rational_text(component.get("value", {}))])
+			ScoringReference.decimal_text(component.get("value", {}))])
 	for modifier in breakdown.get("applied_modifiers", []):
 		if str(modifier.get("factor_id", "")) != factor_id: continue
 		terms.append("%s %s" % [str(modifier.get("category_id", "")).replace("_", " ").capitalize(),
-			_signed_rational_text(modifier.get("delta", {}))])
+			ScoringReference.signed_decimal_text(modifier.get("delta", {}))])
 	if terms.is_empty(): terms.append("neutral")
 	var unclamped: Dictionary = breakdown.get(factor_id + "_unclamped", {})
 	var factor: Dictionary = breakdown.get(factor_id + "_factor", {})
 	var floor_text := " (floor 1)" if _rational_less_than_one(unclamped) else ""
-	return "[%s] = %s%s" % [" + ".join(terms), _rational_text(factor), floor_text]
-
-
-func _rational_text(value: Dictionary) -> String:
-	var numerator := int(value.get("numerator", 1))
-	var denominator := int(value.get("denominator", 1))
-	return str(numerator) if denominator == 1 else "%d/%d" % [numerator, denominator]
-
-
-func _signed_rational_text(value: Dictionary) -> String:
-	var text := _rational_text(value)
-	return "+%s" % text if int(value.get("numerator", 0)) >= 0 else text
+	return "[%s] = %s%s" % [" + ".join(terms), ScoringReference.decimal_text(factor), floor_text]
 
 
 func _rational_less_than_one(value: Dictionary) -> bool:
@@ -1471,7 +1524,7 @@ func _update_start_total() -> void:
 			var amount := index + 1
 			button.set_pressed_no_signal(amount == selected)
 			button.disabled = locked or amount < minimum or amount > available
-			button.tooltip_text = (
+			button.accessibility_name = (
 				"Clear %s selection" % GameTypes.context_name(context) if amount == selected else
 				"Draw %d from %s" % [amount, GameTypes.context_name(context)]
 			)
@@ -1522,7 +1575,7 @@ func _refresh_buttons() -> void:
 	if _phase == PHASE_HAND_PLAY:
 		var locked := _hand_is_locked()
 		_submit_button.text = "UNDO SUBMIT" if locked else ("PASS" if _staged_order.is_empty() else "SUBMIT HAND")
-		_submit_button.tooltip_text = "Edit your hand before everyone submits." if locked else ""
+		_submit_button.accessibility_description = "Edit your hand before everyone submits." if locked else ""
 		var invalid_top: bool = table_cockpit and _staged_order.any(func(id: StringName) -> bool:
 			return not _half_index_is_eligible(_hand_cards[id], _top_half(id))
 		)
@@ -1646,11 +1699,23 @@ func _card_is_eligible(card: Dictionary) -> bool:
 	return _half_index_is_eligible(card, 0) or _half_index_is_eligible(card, 1)
 
 
+func _can_keep_staged_pick(selection: Dictionary) -> bool:
+	var card: Dictionary = _hand_cards.get(StringName(selection.card_id), {})
+	if card.is_empty() or bool(card.get("submission_locked", false)):
+		return false
+	var half_index := int(selection.half_index)
+	if not _is_joker(_card_half(card, half_index)):
+		return _half_index_is_eligible(card, half_index)
+	for choice: Dictionary in selection.get("joker_choices", []):
+		if int(choice.half_index) == half_index:
+			return int(choice.context) in _active_contexts()
+	return _half_index_is_eligible(card, half_index)
+
+
 func _half_index_is_eligible(card: Dictionary, half_index: int) -> bool:
 	var half := _card_half(card, half_index)
 	if _is_joker(half):
-		var context := int(half.get("joker_context", -1))
-		return context < 0 or context in _active_contexts()
+		return _joker_values(half).x in _active_contexts()
 	if card.has("eligible_half_indexes"):
 		return half_index in card.eligible_half_indexes
 	return int(half.get("effective_context", -1)) in _active_contexts()
@@ -1667,12 +1732,6 @@ func _active_contexts() -> Array:
 	return result
 
 
-func _default_joker_context() -> int:
-	var active_contexts := _active_contexts()
-	var primary := int(_model.get("active_context", active_contexts[0]))
-	return primary if primary in active_contexts else int(active_contexts[0])
-
-
 func _card_half(card: Dictionary, half_index: int) -> Dictionary:
 	return card.get("first", {}) if half_index == 0 else card.get("second", {})
 
@@ -1682,7 +1741,11 @@ func _joker_key(card_id: StringName, half_index: int, half: Dictionary) -> Strin
 
 
 func _joker_values(half: Dictionary) -> Vector3i:
-	return Vector3i(int(half.get("joker_context", -1)), int(half.get("joker_suit", -1)), int(half.get("joker_rank", 0)))
+	return Vector3i(
+		int(half.get("joker_context", half.get("effective_context", HalfCard.DEFAULT_JOKER_CONTEXT))),
+		int(half.get("joker_suit", HalfCard.DEFAULT_JOKER_SUIT)),
+		int(half.get("joker_rank", HalfCard.DEFAULT_JOKER_RANK))
+	)
 
 
 func _default_half_index(card: Dictionary) -> int:
@@ -1700,19 +1763,14 @@ func _default_joker_choices(card: Dictionary, previous_choices: Array = []) -> A
 	var choices: Array = []
 	for half_index in 2:
 		var half := _card_half(card, half_index)
-		if int(half.get("kind", 0)) != GameTypes.HalfKind.JOKER:
+		if not _is_joker(half):
 			continue
-		var choice := {"half_index": half_index, "context": -1, "suit": 0}
-		for previous: Dictionary in previous_choices:
-			if int(previous.get("half_index", -1)) == half_index:
-				choice = previous.duplicate()
-				break
-		if half.has("joker_suit"):
-			choice = {
-				"half_index": half_index, "context": half.joker_context, "suit": half.joker_suit,
-				"rank": int(half.get("joker_rank", 0)),
-			}
-		if int(choice.context) < 0:
-			choice["context"] = _default_joker_context()
+		var values := _joker_values(half)
+		var choice := {"half_index": half_index, "context": values.x, "suit": values.y, "rank": values.z}
+		if not half.has("joker_suit"):
+			for previous: Dictionary in previous_choices:
+				if int(previous.get("half_index", -1)) == half_index:
+					choice = previous.duplicate()
+					break
 		choices.append(choice)
 	return choices

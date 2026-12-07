@@ -87,8 +87,12 @@ static func _candidate_precedes(
 ) -> bool:
 	if best_definition == null:
 		return true
-	if definition.priority != best_definition.priority:
-		return definition.priority > best_definition.priority
+	if definition != best_definition:
+		var multiplier_order := definition.multiplier.compare_to(best_definition.multiplier)
+		if multiplier_order != 0:
+			return multiplier_order > 0
+		if definition.priority != best_definition.priority:
+			return definition.priority > best_definition.priority
 	var tie_comparison := _compare_tie_break(tie_break, best_tie_break)
 	if tie_comparison != 0:
 		return tie_comparison > 0

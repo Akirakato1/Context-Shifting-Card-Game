@@ -132,7 +132,8 @@ func _bot_submit(
 	id: StringName, kind: StringName, payload: Dictionary, now: int, events: Array[DomainEvent]
 ) -> bool:
 	_bot_command_id += 1
-	var result := _controller.submit(Command.new(StringName("bot-%d" % _bot_command_id), id, kind, payload), now)
+	var command := Command.new(StringName("bot-%d" % _bot_command_id), id, kind, payload)
+	var result := _controller.submit(command, now, true)
 	events.append_array(result.events)
 	return result.accepted
 

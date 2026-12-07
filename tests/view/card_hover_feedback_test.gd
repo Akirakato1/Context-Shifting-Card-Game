@@ -128,3 +128,31 @@ func test_match_audio_uses_the_optional_pack_and_loops_quietly() -> void:
 		assert_true(ambient.volume_db <= -12.0)
 		assert_true(ambient.playing)
 	audio.free()
+
+
+func test_clown_mode_replaces_local_interactions_and_keeps_countdown() -> void:
+	var audio := CARD_AUDIO.new()
+	Engine.get_main_loop().root.add_child(audio)
+	audio.set("clown_mode", true)
+	for cue in ["hover", "select", "flip", "shuffle", "drag", "drop", "invalid", "prime", "unprime", "play", "target"]:
+		var player := audio.get_node_or_null("Clown_" + cue) as AudioStreamPlayer
+		assert_true(player != null, "%s needs a clown sound" % cue)
+		if player == null:
+			continue
+		audio.play(StringName(cue))
+		assert_true(player.playing, "%s should use the clown sound" % cue)
+		assert_true(player.stream.get_length() < 0.7, "%s should use a short cue" % cue)
+		assert_eq(player.bus, &"Sound Effects")
+	var countdown := audio.get_node("match_countdown") as AudioStreamPlayer
+	audio.play(&"match_countdown")
+	assert_true(countdown.playing, "The countdown keeps its usual sound")
+	audio.set("clown_mode", false)
+	var clown_select := audio.get_node_or_null("Clown_select") as AudioStreamPlayer
+	var select_player := audio.get_node_or_null("select") as AudioStreamPlayer
+	if clown_select != null and select_player != null:
+		clown_select.stop()
+		audio.play(&"select")
+		assert_true(select_player.playing, "Switching off restores the usual selection sound")
+		assert_false(clown_select.playing)
+	await Engine.get_main_loop().create_timer(0.75).timeout
+	audio.free()

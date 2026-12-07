@@ -53,8 +53,11 @@ func test_suit_favor_counts_selected_joker_suit_and_duplicates_stack_separately(
 		assert_eq(component.value.denominator, 10)
 
 
-func test_rank_favors_partition_normal_ranks_and_ignore_joker_zero() -> void:
-	var faces: Array[ScoringTypes.SelectedCardFace] = [_face(&"joker", 0, GameTypes.Suit.MOUNTAIN)]
+func test_rank_favors_count_chosen_joker_ranks_and_ignore_zero() -> void:
+	var faces: Array[ScoringTypes.SelectedCardFace] = [
+		ScoringTypes.SelectedCardFace.new(&"unranked", 0, 0, GameTypes.Suit.MOUNTAIN, true),
+		ScoringTypes.SelectedCardFace.new(&"chosen", 0, 4, GameTypes.Suit.MOUNTAIN, true),
+	]
 	for rank in range(1, 11):
 		faces.append(_face(StringName("rank-%d" % rank), rank, GameTypes.Suit.MOUNTAIN))
 	var fields := [
@@ -65,8 +68,8 @@ func test_rank_favors_partition_normal_ranks_and_ignore_joker_zero() -> void:
 
 	assert_eq(components.size(), 2)
 	assert_eq(components[0].source_definition_id, &"even")
-	assert_eq(components[0].value.numerator, 1)
-	assert_eq(components[0].value.denominator, 2)
+	assert_eq(components[0].value.numerator, 3)
+	assert_eq(components[0].value.denominator, 5)
 	assert_eq(components[1].source_definition_id, &"odd")
 	assert_eq(components[1].value.numerator, 1)
 	assert_eq(components[1].value.denominator, 2)

@@ -30,7 +30,7 @@ func test_selected_joker_is_valid_in_every_active_context_and_uses_submission_ch
 		assert_eq(result.error_code, &"")
 		assert_true(result.normal_result.is_valid)
 		assert_eq(result.normal_result.category_id, &"high_card")
-		assert_eq(result.selected_faces[0].rank, 0)
+		assert_eq(result.selected_faces[0].rank, 1)
 		assert_eq(result.selected_faces[0].suit, GameTypes.Suit.SEA)
 		assert_eq(result.resolved_cards[0]["halves"][0]["context"], choices[0]["context"])
 		assert_eq(result.resolved_cards[0]["halves"][0]["suit"], GameTypes.Suit.SEA)
@@ -82,7 +82,7 @@ func test_double_joker_choices_resolve_independently_and_both_count_for_context(
 	)
 
 	assert_true(result.is_valid)
-	assert_eq(result.selected_faces[0].rank, 0)
+	assert_eq(result.selected_faces[0].rank, 1)
 	assert_eq(result.selected_faces[0].suit, GameTypes.Suit.CLOUD)
 	assert_eq(result.context_result.counts[GameTypes.Context.RISE], 1)
 	assert_eq(result.context_result.counts[GameTypes.Context.FLOURISH], 0)

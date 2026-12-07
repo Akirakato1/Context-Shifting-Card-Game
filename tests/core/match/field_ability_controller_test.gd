@@ -28,6 +28,57 @@ func test_shift_is_consumed_immediately_without_active_field() -> void:
 	assert_eq(state.ability_deck.used_count(), used_before + 1)
 
 
+func test_clock_shift_and_restore_keep_committed_jokers_but_refresh_defaults() -> void:
+	var state := _main_one_state(805)
+	var card := _put_jokers_in_hand(state, GameTypes.Context.RISE)
+	_set_ability(state, &"one", 0, _field_definition(&"shift_to_flourish"))
+	var controller := MatchController.new(state)
+	var ability = state.players[&"one"].ability_hand[0]
+	assert_true(controller.submit(_play(&"shift", &"one", ability.copy_id), 10).accepted)
+	assert_eq(card.first.effective_context(), GameTypes.Context.FLOURISH)
+	assert_eq(card.first.joker_suit, HalfCardState.NO_SUIT)
+	assert_eq(card.second.effective_context(), GameTypes.Context.RISE)
+	assert_eq(card.second.effective_suit(), GameTypes.Suit.SEA)
+	assert_eq(card.second.effective_rank(), 6)
+
+	var save := state.to_dict()
+	save.active_context = GameTypes.Context.FALL
+	var restored := MatchState.from_dict(save)
+	var restored_card: FullCardState = restored.players[&"one"].hand[0]
+	assert_eq(restored_card.first.effective_context(), GameTypes.Context.FALL)
+	assert_eq(restored_card.second.effective_context(), GameTypes.Context.RISE)
+
+
+func test_round_advance_refreshes_the_held_joker_default() -> void:
+	var state := _main_one_state(806)
+	var card := _put_jokers_in_hand(state, GameTypes.Context.RISE)
+	state.phase = GameTypes.Phase.START
+	state.round_number = 2
+	var controller := MatchController.new(state)
+	assert_eq(controller.state.active_context, GameTypes.Context.FLOURISH)
+	assert_eq(card.first.effective_context(), GameTypes.Context.FLOURISH)
+	assert_eq(card.second.effective_context(), GameTypes.Context.RISE)
+
+
+func test_additional_context_keeps_the_joker_default_until_it_expires() -> void:
+	var state := _main_one_state(807)
+	_set_ability(state, &"one", 0, _field_definition(&"fall_resonance"))
+	_set_ability(state, &"one", 1, _field_definition(&"shift_to_flourish"))
+	var controller := MatchController.new(state)
+	var resonance = state.players[&"one"].ability_hand[0]
+	assert_true(controller.submit(_play(&"resonance", &"one", resonance.copy_id), 10).accepted)
+	var card := _put_jokers_in_hand(state, GameTypes.Context.FALL)
+	var shift = state.players[&"one"].ability_hand[0]
+	assert_true(controller.submit(_play(&"shift", &"one", shift.copy_id), 20).accepted)
+	assert_eq(card.first.effective_context(), GameTypes.Context.FALL)
+
+	controller._begin_end(30)
+	assert_eq(state.active_context, GameTypes.Context.FLOURISH)
+	assert_eq(state.phase, GameTypes.Phase.END)
+	assert_eq(card.first.effective_context(), GameTypes.Context.FLOURISH)
+	assert_eq(card.second.effective_context(), GameTypes.Context.FALL)
+
+
 func test_resonance_keeps_clock_at_rise_and_allows_flourish_submission() -> void:
 	var state := _main_one_state(802)
 	_set_ability(state, &"one", 0, _field_definition(&"flourish_resonance"))
@@ -119,6 +170,20 @@ func _field_definition(id: StringName) -> AbilityDefinition:
 			return definition
 	assert(false, "unknown field definition")
 	return null
+
+
+func _put_jokers_in_hand(state: MatchState, context: int) -> FullCardState:
+	var automatic := HalfCardState.new(
+		&"automatic-joker", GameTypes.Context.RISE, 0, HalfCardState.NO_SUIT, GameTypes.HalfKind.JOKER
+	)
+	var committed := HalfCardState.new(
+		&"committed-joker", GameTypes.Context.FALL, 0, HalfCardState.NO_SUIT, GameTypes.HalfKind.JOKER
+	)
+	automatic.initialize_joker_context(context)
+	committed.set_joker_choice(context, GameTypes.Suit.SEA, 6)
+	var card := FullCardState.new(&"joker-test-card", automatic, committed)
+	state.players[&"one"].hand[0] = card
+	return card
 
 
 func _set_ability(state: MatchState, player_id: StringName, index: int, definition: AbilityDefinition) -> void:

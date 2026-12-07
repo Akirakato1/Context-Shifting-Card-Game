@@ -24,6 +24,7 @@ var _avatar_id := ""
 var _avatar_buttons: Dictionary[String, Button] = {}
 var _slide_index := 0
 var _slideshow: Tween
+var _connection_report := ""
 
 @onready var _current_slide: TextureRect = $Background/Current
 @onready var _incoming_slide: TextureRect = $Background/Incoming
@@ -37,6 +38,7 @@ var _slideshow: Tween
 @onready var _role_input: OptionButton = $Content/JoinPanel/JoinFields/Role
 @onready var _join_button: Button = $Content/JoinPanel/JoinFields/JoinButton
 @onready var _status: Label = $Content/Status
+@onready var _copy_connection_report: Button = $Content/CopyConnectionReport
 @onready var _back: Button = $Content/BackButton
 
 
@@ -95,7 +97,7 @@ func _build_avatar_picker() -> void:
 	for id: String in GameTypes.AVATAR_IDS:
 		var option := Button.new()
 		option.name = id
-		option.tooltip_text = AvatarCatalog.display_name(id)
+		option.accessibility_name = AvatarCatalog.display_name(id)
 		option.icon = AvatarCatalog.front_texture(id)
 		option.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		option.expand_icon = true
@@ -138,7 +140,7 @@ func set_page(page: StringName, name_prefill: String = "", avatar_prefill: Strin
 	_join_panel.visible = page == &"join_lobby"
 	_back.visible = not main
 	_status.visible = not main
-	_status.text = ""
+	clear_error()
 	_name_input.text = name_prefill
 	_select_avatar(avatar_prefill)
 	_update_buttons()
@@ -162,22 +164,36 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func set_busy(busy: bool, message: String = "") -> void:
 	_busy = busy
+	if busy:
+		clear_error()
 	if not message.is_empty():
 		_status.text = message
 		_status.modulate = Color("b8c8da")
 	_update_buttons()
 
 
-func show_error(message: String) -> void:
+func show_error(message: String, connection_report: String = "") -> void:
 	_busy = false
 	_status.text = message
 	_status.modulate = Color("ff9a9a")
+	_connection_report = connection_report
+	_copy_connection_report.text = "Copy Connection Report"
+	_copy_connection_report.visible = _status.visible and not _connection_report.is_empty()
 	_update_buttons()
 
 
 func clear_error() -> void:
 	_status.text = ""
 	_status.modulate = Color("b8c8da")
+	_connection_report = ""
+	_copy_connection_report.hide()
+
+
+func _on_copy_connection_report() -> void:
+	if _connection_report.is_empty() or not DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD):
+		return
+	DisplayServer.clipboard_set(_connection_report)
+	_copy_connection_report.text = "Connection Report Copied"
 
 
 func _on_host_pressed() -> void:

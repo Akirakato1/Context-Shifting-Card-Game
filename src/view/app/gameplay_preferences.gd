@@ -7,9 +7,12 @@ const DRAW_SKIP := 0
 const DRAW_NORMAL := 1
 const DRAW_FAST := 2
 const SOUND_EFFECTS := &"Sound Effects"
+const WIDGETS := &"Widgets"
 const AMBIENT := &"Ambient"
 const MUSIC := &"Music"
-const VOLUME_KEYS := {SOUND_EFFECTS: "sound_effects", AMBIENT: "ambient", MUSIC: "music"}
+const VOLUME_KEYS := {
+	SOUND_EFFECTS: "sound_effects", WIDGETS: "widgets", AMBIENT: "ambient", MUSIC: "music",
+}
 const HOTKEY_READY := &"ready"
 const HOTKEY_ABILITIES := &"abilities"
 const HOTKEY_HISTORY := &"history"
@@ -88,6 +91,14 @@ func reset_hotkeys() -> void:
 	if _config.has_section("hotkeys"):
 		_config.erase_section("hotkeys")
 		_save()
+
+
+func claim_last_place_zetty_hint() -> bool:
+	if _config.get_value("seen_hints", "last_place_zetty", false) == true:
+		return false
+	_config.set_value("seen_hints", "last_place_zetty", true)
+	_save()
+	return true
 
 
 func _apply_volume(bus: StringName, percent: int) -> void:

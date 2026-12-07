@@ -50,7 +50,7 @@ func render(model: Dictionary, hand_controls: Control) -> void:
 	var new_phase: bool = _model.get("phase") != model.get("phase") or _model.get("round_number") != model.get("round_number")
 	_model = model
 	_hand_controls = hand_controls
-	visible = bool(model.get("is_practice", false))
+	visible = bool(model.get("is_practice", false)) or bool(model.get("local_zetty_enabled", false))
 	if new_phase or not visible:
 		_page = 0
 	if visible and not _sprite.is_playing():
@@ -66,7 +66,7 @@ func refresh_bubble() -> void:
 	queue_redraw()
 	if not _panel.visible:
 		return
-	var hint: Dictionary = _model.get("practice_hint", {})
+	var hint := _hint()
 	var plan: Dictionary = hint.get("plan", {})
 	_body.custom_minimum_size.y = 120.0 if _page == 1 or plan.is_empty() else 250.0
 	if int(_model.get("phase", -1)) != GameTypes.Phase.HAND_PLAY:
@@ -99,7 +99,7 @@ func _on_ask() -> void:
 	var opening := _page == 0
 	if _page == 0:
 		_page = 1
-	elif _page == 1 and _model.get("practice_hint", {}).get("status", "") == "ready":
+	elif _page == 1 and _hint().get("status", "") == "ready":
 		_page = 2
 	else:
 		_page = 0
@@ -112,6 +112,10 @@ func _on_ask() -> void:
 	if opening:
 		_bubble_motion = create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 		_bubble_motion.tween_method(_animate_bubble, 0.0, 1.0, 0.18)
+
+
+func _hint() -> Dictionary:
+	return _model.get("practice_hint", _model.get("private_zetty_hint", {}))
 
 
 func _has_point(point: Vector2) -> bool:
@@ -258,6 +262,27 @@ func _play_sequence(plan: Dictionary) -> String:
 	if bool(plan.get("cancel_pending_manipulation", false)):
 		actions.append("Cancel the ability you have open.")
 	for play: Dictionary in plan.get("hand_play", []):
+		for prep: Dictionary in play.get("joker_choices", []):
+			var id := StringName(prep.card_id)
+			var slot := _card_slots([id])
+			var position := _half_position(id, prep.half_index)
+			if slot.is_empty():
+				continue
+			if play.choices.has("halves"):
+				actions.append("Set the suit of the Joker on the %s of card %s to %s." % [
+					position, slot, GameTypes.suit_name(prep.suit),
+				])
+			else:
+				var active_contexts: Array = _model.get("active_contexts", [_model.get("active_context", 0)])
+				if position == "top half" and prep.context not in active_contexts:
+					var current: Vector3i = _hand_controls.joker_draft_values(id, prep.half_index)
+					if current.x == prep.context:
+						continue
+					actions.append("Flip card %s to put the Joker on the bottom." % slot)
+					position = "bottom half"
+				actions.append("Set the context of the Joker on the %s of card %s to %s." % [
+					position, slot, GameTypes.context_name(prep.context),
+				])
 		var action := "Play %s." % _ability_name(play.copy_id)
 		var choices := _describe_choices(play.choices)
 		if not choices.is_empty():
@@ -288,40 +313,37 @@ func _play_sequence(plan: Dictionary) -> String:
 		actions.append(_staging_instruction(faces, handled_flips))
 		actions.append("Press Submit Hand.")
 	for play: Dictionary in plan.get("main_2", []):
-		actions.append("In Main Phase 2, right-click %s and click your side of the table." % _ability_name(play.copy_id))
+		actions.append("In Main Phase 2, right-click %s, then left-click the same card to play it on yourself." % _ability_name(play.copy_id))
 	var lines := PackedStringArray()
-	if not plan.get("hand_play", []).is_empty():
-		lines.append("Right-click a Manipulation card, then choose its targets. Press Activate if it appears.")
 	for index in actions.size():
 		lines.append("%d. %s" % [index + 1, actions[index]])
 	return "\n".join(lines)
 
 
 func _describe_choices(choices: Dictionary) -> String:
-	var card_ids: Array = choices.get("cards", []).duplicate()
-	var halves: Array = choices.get("halves", []).duplicate()
-	var half_indices: Array = choices.get("half_index", [])
-	if not card_ids.is_empty() and not half_indices.is_empty():
-		halves.append({"card_id": card_ids[0], "half_index": half_indices[0]})
-	var top_ids: Array = []
-	var bottom_ids: Array = []
-	for half: Dictionary in halves:
-		card_ids.append(half.card_id)
-		var targets := top_ids if _half_position(half.card_id, half.half_index) == "top half" else bottom_ids
-		targets.append(half.card_id)
+	var card_ids: Array = choices.get("cards", [])
 	var instructions := PackedStringArray()
 	var slots := _card_slots(card_ids)
 	if not slots.is_empty():
 		instructions.append("Select cards %s." % slots)
+
+	var order: Array[StringName] = _hand_controls.local_hand_order()
+	var half_indices: Array = choices.get("half_index", [])
+	if not card_ids.is_empty() and not half_indices.is_empty():
+		var card_id := StringName(card_ids[0])
+		var slot := order.find(card_id) + 1
+		if slot > 0:
+			instructions.append("Then select the %s of card %d." % [_half_position(card_id, half_indices[0]), slot])
+
+	var halves: Array = choices.get("halves", [])
 	var targets := PackedStringArray()
-	var top_slots := _card_slots(top_ids)
-	var bottom_slots := _card_slots(bottom_ids)
-	if not top_slots.is_empty():
-		targets.append("the top half for %s" % top_slots)
-	if not bottom_slots.is_empty():
-		targets.append("the bottom half for %s" % bottom_slots)
+	for index in order.size():
+		for half: Dictionary in halves:
+			if StringName(half.card_id) == order[index]:
+				targets.append("the %s of card %d" % [_half_position(order[index], half.half_index), index + 1])
 	if not targets.is_empty():
-		instructions.append("Use %s." % " and ".join(targets))
+		instructions.append("Select %s." % " and ".join(targets))
+
 	for suit in choices.get("suit", []):
 		instructions.append("Choose %s as the suit." % GameTypes.suit_name(int(suit)))
 	for context in choices.get("context", []):

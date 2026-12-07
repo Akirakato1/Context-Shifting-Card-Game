@@ -56,6 +56,25 @@ func test_active_player_sees_compact_opponent_summaries_and_their_own_hand() -> 
 	await _unmount(table)
 
 
+func test_departed_and_pending_players_do_not_displace_visible_bots_or_targets() -> void:
+	var table = await _mount_match()
+	var model := _active_player_model()
+	model.players.append({
+		"player_id": "old-p1", "name": "Mira", "seat_index": 1, "active": false, "connected": false,
+	})
+	model.players.append({
+		"player_id": "new-p4", "name": "Waiting", "seat_index": 2, "active": true, "pending": true,
+	})
+	model.players[3]["is_bot"] = true
+	table.render(model)
+	var opponents: Array = []
+	for position in ["TopSeat", "LeftSeat", "RightSeat"]:
+		opponents.append(table.get_node("TableLayer/" + position).player_id())
+	assert_eq(opponents, ["p2", "p3", "p4"], "Every opponent portrait must represent an active seat")
+	assert_eq(table._active_player_targets().map(func(player): return player.player_id), ["p1", "p2", "p3", "p4"])
+	await _unmount(table)
+
+
 func test_sabotage_marks_only_private_affected_cards_through_snapshot_and_redraw() -> void:
 	var table = await _mount_match()
 	var model := _active_player_model()
@@ -74,16 +93,17 @@ func test_sabotage_marks_only_private_affected_cards_through_snapshot_and_redraw
 		],
 	}}
 	table.present_ability_events([event])
-	assert_eq(controls.card_widget(changed).tooltip_text, "Recently sabotaged")
-	assert_true(controls.card_widget(untouched).tooltip_text.is_empty())
+	assert_eq(controls.card_widget(changed).accessibility_description, "Recently sabotaged")
+	assert_eq(controls.card_widget(changed).tooltip_text, "")
+	assert_true(controls.card_widget(untouched).accessibility_description.is_empty())
 	var highlight: Tween = controls._sabotage_highlights[changed]
 	highlight.pause()
 	highlight.custom_step(3.0)
 	model.private_hand[0] = after
 	table.render(model)
-	assert_eq(controls.card_widget(changed).tooltip_text, "Recently sabotaged")
+	assert_eq(controls.card_widget(changed).accessibility_description, "Recently sabotaged")
 	highlight.custom_step(2.0)
-	assert_true(controls.card_widget(changed).tooltip_text.is_empty())
+	assert_true(controls.card_widget(changed).accessibility_description.is_empty())
 
 	var replacement := &"new-card"
 	event.payload["card_changes"] = [{"before": after, "after": before}]
@@ -91,11 +111,11 @@ func test_sabotage_marks_only_private_affected_cards_through_snapshot_and_redraw
 	table.present_ability_events([event])
 	model.private_hand[0].card_id = str(replacement)
 	table.render(model)
-	assert_eq(controls.card_widget(replacement).tooltip_text, "Recently sabotaged")
+	assert_eq(controls.card_widget(replacement).accessibility_description, "Recently sabotaged")
 	event.payload["target_player_id"] = "p2"
 	event.payload["replacement_card_ids"] = [str(untouched)]
 	table.present_ability_events([event])
-	assert_true(controls.card_widget(untouched).tooltip_text.is_empty())
+	assert_true(controls.card_widget(untouched).accessibility_description.is_empty())
 	await _unmount(table)
 
 
@@ -367,7 +387,7 @@ func test_ability_tray_explains_phase_timing_and_ability_seal() -> void:
 		assert_true(status.visible and status.text.contains("Ability Seal"))
 		var toggle := tray.get_node("ToggleButton") as Button
 		toggle.pressed.emit()
-		assert_true(toggle.tooltip_text.contains("Ability Seal"))
+		assert_true(toggle.accessibility_description.contains("Ability Seal"))
 		toggle.pressed.emit()
 		model.private_abilities_disabled = false
 		model.private_abilities[0].legal = true
@@ -655,7 +675,7 @@ func test_context_hand_names_and_exact_multipliers_are_readable() -> void:
 			"finalized_score": 31,
 		}
 		table.render(model)
-		assert_true(score.tooltip_text.contains(expected[1]))
+		assert_true(score.accessibility_description.contains(expected[1]))
 	model.players[1]["revealed_submission"] = {
 		"context_category": "rise_flourish_5",
 		"score_breakdown": {
@@ -671,7 +691,7 @@ func test_context_hand_names_and_exact_multipliers_are_readable() -> void:
 		},
 	}
 	table.render(model)
-	assert_true(score.tooltip_text.contains("Five Renaissance 5/2"))
+	assert_true(score.accessibility_description.contains("Five Renaissance 2.5"))
 	await _unmount(table)
 
 
@@ -860,10 +880,10 @@ func test_context_score_progress_fields_and_nil_round_render_clearly() -> void:
 	var field_icon := field_info.get_node_or_null("Display/Icon") as TextureRect
 	assert_true(field_duration != null and field_duration.text == "◷1")
 	assert_true(field_icon != null and field_icon.texture.resource_path.ends_with("context_emblem_fall.png"))
-	assert_true(field_info.tooltip_text.contains("Fall is also active this round."))
-	assert_true(field_info.tooltip_text.contains(model.players[1].name))
+	assert_true(field_info.accessibility_description.contains("Fall is also active this round."))
+	assert_true(field_info.accessibility_description.contains(model.players[1].name))
 	field_info.pressed.emit()
-	assert_true(table._field_detail_text.tooltip_text.contains("Fall is also active this round."))
+	assert_true(table._field_detail_text.accessibility_name.contains("Fall is also active this round."))
 	assert_eq(table.get_node("Center/RoundResult").text, "NIL ROUND  ·  no progress awarded")
 
 	model["victory_mode"] = 1
@@ -873,7 +893,7 @@ func test_context_score_progress_fields_and_nil_round_render_clearly() -> void:
 	await _unmount(table)
 
 
-func test_active_effect_rows_show_signed_amounts_conditions_and_targets() -> void:
+func test_global_fields_and_player_score_modifiers_have_separate_locations() -> void:
 	var table = await _mount_match()
 	if table == null:
 		return
@@ -887,28 +907,54 @@ func test_active_effect_rows_show_signed_amounts_conditions_and_targets() -> voi
 	}]
 	model["active_score_modifiers"] = [{
 		"target_player_id": model.players[0].player_id, "source_definition_id": "family_nerf",
-		"factor_id": "card_hand", "category_id": "family", "delta": {"numerator": -3, "denominator": 1},
+		"factor_id": "card_hand", "category_id": "family", "delta": {"numerator": -1, "denominator": 2},
+	}, {
+		"target_player_id": model.players[1].player_id, "source_definition_id": "two_context_buff",
+		"factor_id": "context_hand", "category_id": "two_context", "delta": {"numerator": 1, "denominator": 2},
 	}]
 	table.render(model)
 	var rows: Container = table.get_node("Center/Fields/FieldScroll/FieldRows")
-	assert_eq(rows.get_child_count(), 3)
+	assert_eq(rows.get_child_count(), 2)
 	var suit_effect := rows.get_child(0).get_node_or_null("Display/Effect") as Label
 	var suit_icon := rows.get_child(0).get_node_or_null("Display/Icon") as TextureRect
 	var context_effect := rows.get_child(1).get_node_or_null("Display/Effect") as Label
-	var nerf_effect := rows.get_child(2).get_node_or_null("Display/Effect") as Label
 	assert_true(suit_effect != null and suit_effect.text == "+0.1 /")
 	assert_true(suit_icon != null and suit_icon.texture.atlas.resource_path.ends_with("card_suit_mountain.png"))
 	assert_true(context_effect != null and context_effect.text == "≥ +0.25")
-	assert_true(nerf_effect != null and nerf_effect.text.contains("-3") and nerf_effect.text.contains("Family"))
-	assert_true(rows.get_child(0).tooltip_text.contains("Mountain"))
-	assert_true(rows.get_child(1).tooltip_text.contains("ties"))
-	assert_true(rows.get_child(2).tooltip_text.contains(model.players[0].name))
-	model.active_score_modifiers = []
+	assert_true(rows.get_child(0).accessibility_description.contains("Mountain"))
+	assert_true(rows.get_child(1).accessibility_description.contains("ties"))
+	var local_effects := table.get_node_or_null("PhaseControls/ScoreEffects") as ScrollContainer
+	var opponent_effects := table.get_node_or_null("TableLayer/TopSeat/Avatar/ScoreEffects") as ScrollContainer
+	assert_true(local_effects != null and opponent_effects != null)
+	if local_effects != null and opponent_effects != null:
+		assert_eq(local_effects.get_node("Rows").get_child_count(), 1)
+		assert_eq(opponent_effects.get_node("Rows").get_child_count(), 1)
+		var local_badge := local_effects.get_node("Rows").get_child(0) as Button
+		var opponent_badge := opponent_effects.get_node("Rows").get_child(0) as Button
+		assert_eq(local_badge.get_node("Display/Effect").text, "-0.5 Family")
+		assert_eq(opponent_badge.get_node("Display/Effect").text, "+0.5 2 Contexts")
+		assert_true(local_badge.accessibility_description.contains(model.players[0].name))
+		assert_true(opponent_badge.accessibility_description.contains(model.players[1].name))
+		await Engine.get_main_loop().process_frame
+		var formula := table.get_node("PhaseControls/HandPlayControls/Preview") as Control
+		var portrait := table.get_node("TableLayer/TopSeat/Avatar") as Control
+		assert_true(local_effects.get_global_rect().end.y < formula.get_global_rect().position.y)
+		assert_true(opponent_effects.get_global_rect().position.x > portrait.get_global_rect().end.x)
+		model.private_player_id = model.players[1].player_id
+		table.render(model)
+		assert_eq(local_effects.get_node("Rows").get_child(0).get_node("Display/Effect").text, "+0.5 2 Contexts")
+		assert_eq(opponent_effects.get_node("Rows").get_child(0).get_node("Display/Effect").text, "-0.5 Family")
 	model.active_fields = []
 	model["active_contexts"] = [model.active_context]
 	table.render(model)
 	assert_eq(rows.get_child_count(), 0)
 	assert_false(rows.is_visible_in_tree())
+	if local_effects != null and opponent_effects != null:
+		assert_true(local_effects.is_visible_in_tree() and opponent_effects.is_visible_in_tree())
+		model.active_score_modifiers = []
+		table.render(model)
+		assert_false(local_effects.is_visible_in_tree())
+		assert_false(opponent_effects.is_visible_in_tree())
 	await _unmount(table)
 
 
@@ -943,6 +989,41 @@ func test_commit_payload_contains_only_structured_choices() -> void:
 		"payload": {"choices": {"cards": ["c1"]}},
 	})
 	assert_eq(intents[-1].payload.keys(), ["choices"])
+	await _unmount(table)
+
+
+func test_ability_confirmation_sends_only_drafts_for_its_selected_jokers() -> void:
+	var table = await _mount_match()
+	if table == null:
+		return
+	var intents: Array[Dictionary] = []
+	table.intent_requested.connect(func(kind: StringName, payload: Dictionary):
+		intents.append({"kind": kind, "payload": payload})
+	)
+	var model := _active_player_model()
+	model.private_hand[0].first = {"kind": GameTypes.HalfKind.JOKER}
+	model.private_hand[1].second = {"kind": GameTypes.HalfKind.JOKER}
+	model.private_abilities = [{"copy_id": "mirror-copy", "ability_id": "mirror_rank"}]
+	model.ability_catalog = {
+		"mirror_rank": {
+			"label": "Mirror Rank", "rules_text": "Mirror both ranks.", "timing": 0,
+			"choice_schema": {"steps": [{"key": "cards", "kind": "full_card", "count": 1}]},
+		},
+	}
+	table.render(model)
+	var controls = table.get_node("PhaseControls")
+	controls.set_joker_choice(&"c1", 0, 1, 2, 9)
+	controls.set_joker_choice(&"c2", 1, 1, 1, 5)
+	assert_true(intents.is_empty())
+	table.get_node("AbilityPanel").activate_ability(&"mirror-copy")
+	table.get_node("TargetingOverlay").select_value("c1")
+	assert_eq(intents[-1], {
+		"kind": &"commit_manipulation",
+		"payload": {
+			"choices": {"cards": ["c1"]},
+			"joker_choices": [{"card_id": "c1", "half_index": 0, "context": 1, "suit": 2, "rank": 9}],
+		},
+	})
 	await _unmount(table)
 
 

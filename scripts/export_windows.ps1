@@ -8,7 +8,6 @@ $ErrorActionPreference = 'Stop'
 $projectRoot = [System.IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot))
 $windowsDirectory = [System.IO.Path]::GetFullPath((Join-Path $projectRoot 'build\windows'))
 $zipPath = [System.IO.Path]::GetFullPath((Join-Path $projectRoot 'build\zeitklus-windows-x64.zip'))
-$executablePath = Join-Path $windowsDirectory 'Zeitklus.exe'
 $markerPath = Join-Path ([System.IO.Path]::GetTempPath()) ('shift-startup-smoke-' + [guid]::NewGuid().ToString('N') + '.txt')
 $releaseDll = Join-Path $projectRoot 'addons\webrtc_native\lib\libwebrtc_native.windows.template_release.x86_64.dll'
 $requiredGodotTemplateVersion = '4.7.2.stable'
@@ -79,78 +78,147 @@ if ($ValidateOnly) {
     exit 0
 }
 
-if (Test-Path -LiteralPath $windowsDirectory) {
-    Remove-Item -LiteralPath $windowsDirectory -Recurse -Force
+function Publish-WindowsExport([string]$StagingDirectory, [string]$ExportDirectory, [string]$StagedZip) {
+    $files = @(Get-ChildItem -LiteralPath $ExportDirectory -Recurse -File | ForEach-Object {
+        $relativePath = $_.FullName.Substring($ExportDirectory.Length + 1)
+        @{ Source = $_.FullName; Destination = Join-Path $windowsDirectory $relativePath }
+    })
+    # A ZIP becomes current only after every file in the loose build is current.
+    $files += @{ Source = $StagedZip; Destination = $zipPath }
+    $published = @()
+    try {
+        foreach ($file in $files) {
+            $destination = $file.Destination
+            if ([System.IO.File]::Exists($destination)) {
+                if ((Get-FileHash -LiteralPath $file.Source).Hash -eq (Get-FileHash -LiteralPath $destination).Hash) {
+                    continue
+                }
+                $file.Backup = Join-Path $StagingDirectory ("previous-$($published.Count).backup")
+                [System.IO.File]::Replace($file.Source, $destination, $file.Backup)
+            } else {
+                New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destination) | Out-Null
+                [System.IO.File]::Move($file.Source, $destination)
+            }
+            $published += $file
+        }
+    } catch {
+        $publishError = $_
+        $rollbackErrors = @()
+        for ($index = $published.Count - 1; $index -ge 0; $index--) {
+            $file = $published[$index]
+            try {
+                if ($file.ContainsKey('Backup')) {
+                    [System.IO.File]::Replace($file.Backup, $file.Destination, ($file.Backup + '.rollback'))
+                } else {
+                    [System.IO.File]::Delete($file.Destination)
+                }
+            } catch {
+                $rollbackErrors += "$($file.Destination) ($($_.Exception.Message))"
+            }
+        }
+        if ($rollbackErrors.Count -gt 0) {
+            throw "Could not update $destination. $($publishError.Exception.Message) Rollback also failed for $($rollbackErrors -join ', '). Backups are in $StagingDirectory."
+        }
+        throw "Could not update $destination. Close Zeitklus if it is using that file, then retry. $($publishError.Exception.Message)"
+    }
 }
-if (Test-Path -LiteralPath $zipPath) {
-    Remove-Item -LiteralPath $zipPath -Force
-}
-New-Item -ItemType Directory -Force -Path $windowsDirectory | Out-Null
 
-Write-Output "Exporting Zeitklus for Windows x64 with Godot $versionOutput..."
-$exportLogBase = Join-Path ([System.IO.Path]::GetTempPath()) ('shift-export-' + [guid]::NewGuid().ToString('N'))
-$exportOutputLog = $exportLogBase + '.out.log'
-$exportErrorLog = $exportLogBase + '.err.log'
-$quotedProjectRoot = '"' + $projectRoot + '"'
-$quotedExecutablePath = '"' + $executablePath + '"'
-$exportProcess = Start-Process -FilePath $GodotBin -ArgumentList @('--headless', '--path', $quotedProjectRoot, '--export-release', '"Windows x64"', $quotedExecutablePath) -RedirectStandardOutput $exportOutputLog -RedirectStandardError $exportErrorLog -PassThru -Wait -WindowStyle Hidden
-$exportOutput = if (Test-Path -LiteralPath $exportOutputLog) { Get-Content -LiteralPath $exportOutputLog -Raw } else { '' }
-$exportError = if (Test-Path -LiteralPath $exportErrorLog) { Get-Content -LiteralPath $exportErrorLog -Raw } else { '' }
-if (-not [string]::IsNullOrWhiteSpace($exportOutput)) { Write-Output $exportOutput.TrimEnd() }
-if (-not [string]::IsNullOrWhiteSpace($exportError)) { Write-Output $exportError.TrimEnd() }
-Remove-Item -LiteralPath $exportOutputLog,$exportErrorLog -Force -ErrorAction SilentlyContinue
-if ($exportProcess.ExitCode -ne 0) {
-    throw "Godot export failed with exit code $($exportProcess.ExitCode)."
-}
-if (-not (Test-Path -LiteralPath $executablePath -PathType Leaf)) {
-    throw "Export did not produce $executablePath."
-}
+function New-WindowsExport([string]$ExportDirectory, [string]$StagedZip) {
+    $executablePath = Join-Path $ExportDirectory 'Zeitklus.exe'
 
-$exportedWebRtc = Get-ChildItem -LiteralPath $windowsDirectory -Recurse -File |
-    Where-Object { $_.Name -eq 'libwebrtc_native.windows.template_release.x86_64.dll' } |
-    Select-Object -First 1
-if ($null -eq $exportedWebRtc) {
-    throw 'Export is missing the native WebRTC Windows x64 release library.'
-}
+    Write-Output "Exporting Zeitklus for Windows x64 with Godot $versionOutput..."
+    $exportLogBase = Join-Path ([System.IO.Path]::GetTempPath()) ('shift-export-' + [guid]::NewGuid().ToString('N'))
+    $exportOutputLog = $exportLogBase + '.out.log'
+    $exportErrorLog = $exportLogBase + '.err.log'
+    $quotedProjectRoot = '"' + $projectRoot + '"'
+    $quotedExecutablePath = '"' + $executablePath + '"'
+    $exportProcess = Start-Process -FilePath $GodotBin -ArgumentList @('--headless', '--path', $quotedProjectRoot, '--export-release', '"Windows x64"', $quotedExecutablePath) -RedirectStandardOutput $exportOutputLog -RedirectStandardError $exportErrorLog -PassThru -Wait -WindowStyle Hidden
+    $exportOutput = if (Test-Path -LiteralPath $exportOutputLog) { Get-Content -LiteralPath $exportOutputLog -Raw } else { '' }
+    $exportError = if (Test-Path -LiteralPath $exportErrorLog) { Get-Content -LiteralPath $exportErrorLog -Raw } else { '' }
+    if (-not [string]::IsNullOrWhiteSpace($exportOutput)) { Write-Output $exportOutput.TrimEnd() }
+    if (-not [string]::IsNullOrWhiteSpace($exportError)) { Write-Output $exportError.TrimEnd() }
+    Remove-Item -LiteralPath $exportOutputLog,$exportErrorLog -Force -ErrorAction SilentlyContinue
+    if ($exportProcess.ExitCode -ne 0) {
+        throw "Godot export failed with exit code $($exportProcess.ExitCode)."
+    }
+    if (-not (Test-Path -LiteralPath $executablePath -PathType Leaf)) {
+        throw "Export did not produce $executablePath."
+    }
 
-if (-not $SkipSmoke) {
-    if (Test-Path -LiteralPath $markerPath) {
+    $exportedWebRtc = Get-ChildItem -LiteralPath $ExportDirectory -Recurse -File |
+        Where-Object { $_.Name -eq 'libwebrtc_native.windows.template_release.x86_64.dll' } |
+        Select-Object -First 1
+    if ($null -eq $exportedWebRtc) {
+        throw 'Export is missing the native WebRTC Windows x64 release library.'
+    }
+
+    if (-not $SkipSmoke) {
+        if (Test-Path -LiteralPath $markerPath) {
+            Remove-Item -LiteralPath $markerPath -Force
+        }
+        $smokeArgument = '--startup-smoke="' + $markerPath + '"'
+        $process = Start-Process -FilePath $executablePath -ArgumentList @('--headless', '--audio-driver', 'Dummy', '--', $smokeArgument) -PassThru -Wait -WindowStyle Hidden
+        if ($process.ExitCode -ne 0) {
+            throw "Exported game startup smoke test failed with exit code $($process.ExitCode)."
+        }
+        if (-not (Test-Path -LiteralPath $markerPath -PathType Leaf)) {
+            throw 'Exported game did not write its startup smoke marker.'
+        }
+        $marker = Get-Content -LiteralPath $markerPath -Raw
+        if ($marker -notmatch 'startup_ok' -or $marker -notmatch 'webrtc_ok') {
+            throw "Startup marker did not confirm the app and WebRTC extension: $marker"
+        }
         Remove-Item -LiteralPath $markerPath -Force
     }
-    $smokeArgument = '--startup-smoke="' + $markerPath + '"'
-    $process = Start-Process -FilePath $executablePath -ArgumentList @('--headless', '--', $smokeArgument) -PassThru -Wait -WindowStyle Hidden
-    if ($process.ExitCode -ne 0) {
-        throw "Exported game startup smoke test failed with exit code $($process.ExitCode)."
+
+    Compress-Archive -Path (Join-Path $ExportDirectory '*') -DestinationPath $StagedZip -CompressionLevel Optimal
+    if (-not (Test-Path -LiteralPath $StagedZip -PathType Leaf)) {
+        throw "ZIP creation failed: $StagedZip"
     }
-    if (-not (Test-Path -LiteralPath $markerPath -PathType Leaf)) {
-        throw 'Exported game did not write its startup smoke marker.'
+
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($StagedZip)
+    try {
+        $entryNames = @($archive.Entries | ForEach-Object { $_.FullName.Replace('\', '/') })
+        foreach ($requiredName in @('Zeitklus.exe', 'Zeitklus.pck')) {
+            if ($entryNames -notcontains $requiredName) {
+                throw "Windows ZIP is missing $requiredName."
+            }
+        }
+        if (-not ($entryNames | Where-Object { $_ -like '*libwebrtc_native.windows.template_release.x86_64.dll' })) {
+            throw 'Windows ZIP is missing the native WebRTC release DLL.'
+        }
+    } finally {
+        $archive.Dispose()
     }
-    $marker = Get-Content -LiteralPath $markerPath -Raw
-    if ($marker -notmatch 'startup_ok' -or $marker -notmatch 'webrtc_ok') {
-        throw "Startup marker did not confirm the app and WebRTC extension: $marker"
-    }
-    Remove-Item -LiteralPath $markerPath -Force
 }
 
-Compress-Archive -Path (Join-Path $windowsDirectory '*') -DestinationPath $zipPath -CompressionLevel Optimal
-if (-not (Test-Path -LiteralPath $zipPath -PathType Leaf)) {
-    throw "ZIP creation failed: $zipPath"
-}
-
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-$archive = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+$buildDirectory = Split-Path -Parent $windowsDirectory
+New-Item -ItemType Directory -Force -Path $buildDirectory | Out-Null
+$lockPath = Join-Path $buildDirectory '.windows-export.lock'
+$exportLock = [System.IO.FileStream]::new(
+    $lockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite,
+    [System.IO.FileShare]::None, 1, [System.IO.FileOptions]::DeleteOnClose
+)
+$stagingName = '.windows-export-' + [guid]::NewGuid().ToString('N')
+$stagingDirectory = Join-Path $buildDirectory $stagingName
+Assert-ProjectChildPath $stagingDirectory (Join-Path 'build' $stagingName)
+$published = $false
 try {
-    $entryNames = @($archive.Entries | ForEach-Object { $_.FullName.Replace('\', '/') })
-    foreach ($requiredName in @('Zeitklus.exe', 'Zeitklus.pck')) {
-        if ($entryNames -notcontains $requiredName) {
-            throw "Windows ZIP is missing $requiredName."
+    $exportDirectory = Join-Path $stagingDirectory 'files'
+    $stagedZip = Join-Path $stagingDirectory 'zeitklus-windows-x64.zip'
+    New-Item -ItemType Directory -Path $exportDirectory -Force | Out-Null
+    New-Item -ItemType File -Path (Join-Path $stagingDirectory '.gdignore') | Out-Null
+    New-WindowsExport $exportDirectory $stagedZip
+    Publish-WindowsExport $stagingDirectory $exportDirectory $stagedZip
+    $published = $true
+} finally {
+    $exportLock.Dispose()
+    if (Test-Path -LiteralPath $stagingDirectory) {
+        if ($published -or -not (Get-ChildItem -LiteralPath $stagingDirectory -Filter '*.backup' -File)) {
+            Remove-Item -LiteralPath $stagingDirectory -Recurse -Force
         }
     }
-    if (-not ($entryNames | Where-Object { $_ -like '*libwebrtc_native.windows.template_release.x86_64.dll' })) {
-        throw 'Windows ZIP is missing the native WebRTC release DLL.'
-    }
-} finally {
-    $archive.Dispose()
 }
 
 Write-Output "export_ok folder=$windowsDirectory zip=$zipPath"

@@ -6,122 +6,173 @@ const Kinds := preload("res://src/core/commands/command_kinds.gd")
 const STEPS := [
 	{
 		"round": 1, "phase": Types.Phase.MAIN_1, "title": "Welcome to Zeitklus",
-		"body": "Win three rounds against Mika. Each round goes through Start, Main 1, Hand Play, Main 2, and End. This match is untimed and opens in Main 1 because your first hand is already dealt.",
+		"body": "Be first to win three rounds against Mika in this untimed Round-Win Race. The highest final hand score wins the round.\n\nIn Score Race, be first to reach the match-point target. The round winner earns the gap between the highest and lowest final hand scores. A tie for highest awards no progress.",
+	},
+	{
+		"round": 1, "phase": Types.Phase.MAIN_1, "title": "Two halves make one card",
+		"body": "Each half has a rank (1–10), suit (Mountain, Cloud, or Sea), and context (Rise, Flourish, or Fall). Top-half ranks and suits make your card hand, such as a pair or a flush.",
+		"spotlight": &"hand",
+	},
+	{
+		"round": 1, "phase": Types.Phase.MAIN_1, "title": "The context clock",
+		"body": "The large clock points to the active context and advances each round. You can stage a card if its top half matches an active context. Abilities can reverse the clock or make more contexts active. The small clock shows the suit cycle.",
+		"spotlight": &"clock",
+	},
+	{
+		"round": 1, "phase": Types.Phase.MAIN_1, "title": "The four piles",
+		"body": "At Start, choose which context piles refill your hand. Two halves make one card. The fourth pile holds abilities. Your opening hand is dealt, so you begin in Main 1.",
+		"spotlight": &"piles",
+	},
+	{
+		"round": 1, "phase": Types.Phase.MAIN_1, "title": "How a round is won",
+		"body": "Start → Main 1 → Hand Play → Main 2 → End.\n\nBase score is the sum of top half card ranks. Joker ranks can form patterns and add zero to Base. Multiply base by the card hand, context hand, and field effects to obtain the final score.",
+		"spotlight": &"scoring",
+	},
+	{
+		"round": 1, "phase": Types.Phase.MAIN_1, "title": "How context hands score",
+		"body": (
+			"Count both halves of each submitted card, even in inactive contexts. "
+			+ "Say 5 cards give you 5 blue and 4 green halves, plus 1 red half. Those halves can match several patterns.\n\n"
+			+ "Five Ascent · 5 Rise · ×1.25\n"
+			+ "Four Renaissance · 4 Rise + 4 Flourish · ×1.875\n"
+			+ "One Full Cycle · 1 Rise + 1 Flourish + 1 Fall · ×1.25\n\n"
+			+ "Extra halves are fine. The game picks the highest base multiplier. Here, Four Renaissance gives your Context Hand ×1.875."
+		),
 	},
 	{
 		"round": 1, "phase": Types.Phase.MAIN_1, "title": "Find your controls",
-		"body": "Use Menu for settings or to leave, and ? to open Rules & Cards. The scroll at the lower-right of the large context clock opens History. It groups public plays, hand reveals, and round scores. Space readies up, A toggles Abilities, and H toggles History by default.",
+		"body": "Open Menu for settings or to leave. During the tutorial, Escape opens it when no ability or popup is active. The scroll opens History for public plays, revealed hands, and round scores. Default keys are Space for Ready, A for Abilities, and H for History.",
+		"spotlight": &"controls",
+	},
+	{
+		"round": 1, "phase": Types.Phase.MAIN_1, "title": "Open Rules & Cards",
+		"body": "Click the highlighted ? to open Hand Shapes. Browse Context Hands for context patterns and Ability Cards for card effects. Close the reference to continue.",
+		"spotlight": &"help", "open_help": true,
 	},
 	{
 		"round": 1, "phase": Types.Phase.MAIN_1, "title": "Read your abilities",
-		"body": "The Abilities tray opens in Main 1 and highlights playable cards. The eye icons show descriptions, and you can drag to reorder cards. Right-click a playable ability to begin. Choose its targets if prompted. For a card without targets, left-click the highlighted card to play it.",
+		"body": "The Abilities tray highlights playable cards. Use the eye icons for descriptions and drag to reorder. Right-click a card to prime it, then left-click to play it. Some cards ask you to choose targets.",
+		"spotlight": &"abilities",
 	},
 	{
 		"round": 1, "phase": Types.Phase.MAIN_1, "title": "Play a field ability",
-		"body": "Prime Rise Ascendancy with right-click, then left-click it. The field adds +0.25 to the Field multiplier when Rise has the most halves, including ties. Click its entry on the table for details.",
+		"body": "Rise Ascendancy adds +0.25 to the Field multiplier when Rise has the most halves, including ties.",
 		"command": Kinds.PLAY_PUBLIC_ABILITY, "ability": &"rise_ascendancy",
 	},
 	{
+		"round": 1, "phase": Types.Phase.MAIN_1, "title": "Read an active field",
+		"body": "Click the highlighted field effect to read its rules and duration. Close its details to continue.",
+		"spotlight": &"field",
+	},
+	{
 		"round": 1, "phase": Types.Phase.MAIN_1, "title": "Finish Main Phase 1",
-		"body": "The clock points to Rise. The other contexts follow in the direction of its arrows. Press Ready or your Ready hotkey. The seat indicators show who is ready.",
+		"body": "The clock points to Rise. The portraits show who is ready.",
 		"command": Kinds.SET_READY,
 	},
 	{
 		"round": 1, "phase": Types.Phase.HAND_PLAY, "title": "Turn and sort cards",
-		"body": "Right-click to flip to an eligible half. Use a context sort to turn matching halves up, or Rank to sort by rank. Click a sort again to reverse its order. Drag cards to arrange the hand yourself.",
+		"body": "Right-click to flip. Try the highlighted sort buttons. Context sort turns eligible matches up. Click the same sort again to reverse it. In a regular match, you can also drag cards into place.",
+		"spotlight": &"sort",
 	},
 	{
 		"round": 1, "phase": Types.Phase.HAND_PLAY, "title": "Flip a card",
-		"body": "Find the card with Rise 8 Cloud on its bottom half. Right-click that card to bring the 8 to the top.",
+		"body": "Turn the eligible half face up.",
 		"flip_card": 1,
 	},
 	{
 		"round": 1, "phase": Types.Phase.HAND_PLAY, "title": "Submit a pair",
-		"body": "Left-click the two Rise 8s, Mountain and Cloud. Click again to deselect. Hover the score factors to see which ranks, hands and effects contribute, then choose Submit Hand.",
+		"body": "Matching top ranks make a pair. Watch the live score change as you stage cards. Hover a score factor for its breakdown. In a regular match, click a staged card again to deselect it.",
 		"command": Kinds.LOCK_HAND, "hand_size": 2, "opening_cards": [0, 1], "rank": 8,
 	},
 	{
 		"round": 1, "phase": Types.Phase.MAIN_2, "title": "Read the reveal",
-		"body": "Base sums the top ranks. The card hand uses top ranks and suits. Both halves count toward One Full Cycle. Rise Ascendancy raises the Field factor. Multiply the four factors for your score. Use the player buttons to see either revealed hand.",
+		"body": "The four submitted halves are 2 Rise, 1 Flourish, and 1 Fall. They make One Full Cycle, even though only Rise is active. Rise Ascendancy raises your Field multiplier. Use the player buttons to inspect either hand.",
+		"spotlight": &"reveal",
 	},
 	{
 		"round": 1, "phase": Types.Phase.MAIN_2, "title": "Close the first round",
-		"body": "Main 2 is the last chance to play eligible abilities before scoring becomes final. Press Ready. A solo high score earns one round win. A tie awards no win. Your two remaining abilities carry over.",
+		"body": "Main 2 is your last chance to play abilities. Your two unused abilities carry over.",
 		"command": Kinds.SET_READY,
 	},
 	{
 		"round": 2, "phase": Types.Phase.START, "title": "Replenish your hand",
-		"body": "The clock advanced to Flourish. Each used full card needs two new halves. Choose 4 on the Flourish pile and click Ready. The halves pair up into two cards. You also draw three abilities on later turns.",
+		"body": "Flourish is active. Four halves replace the two cards you played. From round two onward, you also draw three abilities.",
 		"command": Kinds.SET_READY, "draw": {Types.Context.FLOURISH: 4},
 	},
 	{
 		"round": 2, "phase": Types.Phase.MAIN_1, "title": "Sabotage an opponent",
-		"body": "Prime and play Momentary Lock, then click Mika's seat. It locks a random card so Mika can't submit it this round. Opponents see public ability plays. Private hand details stay hidden until revealed.",
+		"body": "Momentary Lock stops Mika from submitting one random card this round. The play is public and the card stays hidden.",
 		"command": Kinds.PLAY_PUBLIC_ABILITY, "ability": &"momentary_lock", "target": &"mika",
 	},
 	{
 		"round": 2, "phase": Types.Phase.MAIN_1, "title": "Move to Hand Play",
-		"body": "Press Ready. Manipulation cards are played during Hand Play, so you will use Mirror Rank after Main 1 ends.",
+		"body": "Manipulation abilities are played during Hand Play.",
 		"command": Kinds.SET_READY,
 	},
 	{
 		"round": 2, "phase": Types.Phase.HAND_PLAY, "title": "Change a rank",
-		"body": "Right-click Mirror Rank, then click the card with Flourish 8 Sea. Both ranks mirror around 11, turning the 8 into a 3. Escape cancels an unfinished target selection.",
+		"body": "Mirror Rank subtracts each rank from 11. An 8 becomes a 3. Escape cancels targeting.",
 		"command": Kinds.COMMIT_MANIPULATION, "ability": &"mirror_rank", "card": 2,
 	},
 	{
 		"round": 2, "phase": Types.Phase.HAND_PLAY, "title": "Submit three of a kind",
-		"body": "Select the three cards with Flourish 3s on top and Submit Hand. Matching ranks make a group. All six halves are Flourish, giving you Six Golden Age.",
+		"body": "Matching tops make three of a kind. All six halves count toward Six Golden Age.",
 		"command": Kinds.LOCK_HAND, "hand_size": 3, "opening_cards": [2], "rank": 3,
 	},
 	{
 		"round": 2, "phase": Types.Phase.MAIN_2, "title": "Compare the factors",
-		"body": "This hand has a lower Base than your pair and earns a different card hand and context hand. Compare the named patterns. The help tabs show the available shapes, priorities, and multipliers.",
+		"body": "This hand has a lower Base than your pair. Compare the card hand and context multipliers.",
+		"spotlight": &"reveal",
 	},
 	{
 		"round": 2, "phase": Types.Phase.MAIN_2, "title": "Go to End",
-		"body": "Press Ready to finalize the score. You have three abilities left. In End, you’ll select two to keep.",
+		"body": "In End, choose which two of your three abilities to keep.",
 		"command": Kinds.SET_READY,
 	},
 	{
 		"round": 2, "phase": Types.Phase.END, "title": "Select 2 cards to keep",
-		"body": "The tray opens automatically. Select the two abilities you want to keep, then press Confirm Keep 2 to discard the third. Mika handles the same step independently.",
+		"body": "Keep two abilities and discard the third. Mika chooses at the same time.",
 		"command": Kinds.CHOOSE_ABILITY_DISCARDS,
 	},
 	{
 		"round": 3, "phase": Types.Phase.START, "title": "Draw from two piles",
-		"body": "Fall is active. Choose 5 from Fall and 1 from Rise, then Ready. You can draw up to five halves from a pile. The one Rise half will pair with a Fall half so you can build a two-context hand.",
+		"body": "Fall is active. You can draw up to five halves per pile. A Rise half paired with a Fall half helps build a two-context hand.",
 		"command": Kinds.SET_READY, "draw": {Types.Context.FALL: 5, Types.Context.RISE: 1},
 	},
 	{
-		"round": 3, "phase": Types.Phase.MAIN_1, "title": "Plan a flush",
-		"body": "You will submit four Mountain tops. Your next two abilities change a suit and a context. Some field cards can also reverse the clock or activate extra contexts. Press Ready to start building the flush.",
+		"round": 3, "phase": Types.Phase.MAIN_1, "title": "Plan a straight",
+		"body": "Try Suit Imprint, then make a straight with a Joker.",
 		"command": Kinds.SET_READY,
 	},
 	{
 		"round": 3, "phase": Types.Phase.HAND_PLAY, "title": "Change a suit",
-		"body": "The small suit clock at the upper-left of the large context clock shows Mountain → Cloud → Sea → Mountain. Ride the Suit Cycle follows that order. Suit Imprint lets you choose a suit directly. Right-click Suit Imprint, pick Fall 7 Cloud, then choose Mountain to build the flush.",
+		"body": "The suit clock shows Mountain → Cloud → Sea → Mountain. Ride the Suit Cycle follows it. Suit Imprint lets you pick a suit.",
+		"spotlight": &"suit_clock",
 		"command": Kinds.COMMIT_MANIPULATION, "ability": &"suit_imprint", "card": 4, "suit": Types.Suit.MOUNTAIN,
 	},
 	{
-		"round": 3, "phase": Types.Phase.HAND_PLAY, "title": "Change a context",
-		"body": "Right-click Ride the Cycle. Select only the Flourish 9 Mountain card, then click Activate. Flourish 9 becomes Fall 9, and the other half becomes Rise. Flip Fall 9 to the top if needed.",
-		"command": Kinds.COMMIT_MANIPULATION, "ability": &"ride_the_cycle", "card": 5,
+		"round": 3, "phase": Types.Phase.HAND_PLAY, "title": "Submit a straight",
+		"body": "Ranks 7, 8, 9, and 10 make a straight. Set the Joker’s rank to 9. It completes the straight and adds 0 to Base.",
+		"command": Kinds.LOCK_HAND, "hand_size": 4, "opening_cards": [3, 4, 5],
+		"straight_ranks": [7, 8, 9, 10], "joker_rank": 9,
 	},
 	{
-		"round": 3, "phase": Types.Phase.HAND_PLAY, "title": "Submit a flush",
-		"body": "Set the Joker on Fall 4 Mountain to Fall and Mountain. Fall is the active context this round. Select Fall 4, 7, and 9, plus the fresh Fall Mountain card with a Rise bottom. Submit those four Mountain tops. Five Fall and three Rise halves make Three Upheaval.",
-		"command": Kinds.LOCK_HAND, "hand_size": 4, "opening_cards": [3, 4, 5],
-		"suit": Types.Suit.MOUNTAIN, "bottom_context": Types.Context.RISE, "joker_context": Types.Context.FALL,
+		"round": 3, "phase": Types.Phase.MAIN_2, "title": "Choose an ability target",
+		"body": "Right-click a Buff/Nerf card. Left-click the same card to target yourself or click an opponent’s portrait to target them. Sabotage uses opponent portraits too.",
 	},
 	{
 		"round": 3, "phase": Types.Phase.MAIN_2, "title": "Buff a revealed hand",
-		"body": "Prime and play Flush Buff, then select your own side of the table. This adds +0.5 to your card-hand multiplier because you submitted a flush. A nerf targets a category in the same way but lowers its factor.",
-		"command": Kinds.PLAY_PUBLIC_ABILITY, "ability": &"flush_buff", "target": &"host",
+		"body": "Your submitted halves form a two-context hand. Two Context Buff adds +0.5 to your Context Hand multiplier. A matching nerf lowers it.",
+		"command": Kinds.PLAY_PUBLIC_ABILITY, "ability": &"two_context_buff", "target": &"host",
+	},
+	{
+		"round": 3, "phase": Types.Phase.MAIN_2, "title": "Review the history",
+		"body": "Open the scroll or press H to find your buff under Round 3.",
+		"spotlight": &"history",
 	},
 	{
 		"round": 3, "phase": Types.Phase.MAIN_2, "title": "Finish the tutorial",
-		"body": "Open the History scroll or press H to find your buff under Round 3. Compare your updated score, then press Ready to finalize the round. Replay the tutorial from Results or try an untimed Practice match from the menu.",
+		"body": "Finalize the round to see your results.",
 		"command": Kinds.SET_READY,
 	},
 ]

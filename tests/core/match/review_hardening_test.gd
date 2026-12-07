@@ -266,6 +266,7 @@ func test_joker_draft_and_resolved_views_survive_canonical_round_trip() -> void:
 		),
 	)
 	state.players[&"one"].hand[0] = joker
+	state.refresh_joker_defaults()
 	var controller := MatchController.new(state)
 	var staged := GameCommand.new(
 		&"stage-joker", &"one", CommandKinds.STAGE_HAND, {"cards": [{
@@ -350,7 +351,7 @@ func test_replenishment_context_counts_private_cards_and_context_advance_are_eve
 	var controller := MatchController.new(state)
 	controller.submit(GameCommand.new(
 		&"request", &"one", CommandKinds.SET_REPLENISHMENT_REQUEST,
-		{"request": {GameTypes.Context.RISE: 1}}
+		{"request": {GameTypes.Context.RISE: 2}}
 	), 1)
 	assert_true(state.players[&"two"].ready)
 	var completed := controller.submit(_ready(&"one-ready", &"one"), 2)

@@ -70,32 +70,17 @@ static func apply(
 	match operation:
 		&"context_exchange":
 			var card := _selected_card(cards_by_id, choices.cards[0])
-			if card.first.is_joker() or card.second.is_joker():
-				return
 			var first_context := card.first.effective_context()
-			var second_context := card.second.effective_context()
-			card.first.apply_overrides(
-				second_context, card.first.effective_rank(), card.first.effective_suit()
-			)
-			card.second.apply_overrides(
-				first_context, card.second.effective_rank(), card.second.effective_suit()
-			)
+			_set_context(card.first, card.second.effective_context())
+			_set_context(card.second, first_context)
 		&"context_convergence":
 			var card := _selected_card(cards_by_id, choices.cards[0])
-			if card.first.is_joker() or card.second.is_joker():
-				return
 			var target_index: int = choices.half_index[0]
-			var target = card.half_at(target_index)
-			var source = card.half_at(1 - target_index)
-			target.apply_overrides(
-				source.effective_context(), target.effective_rank(), target.effective_suit()
-			)
+			_set_context(card.half_at(target_index), card.half_at(1 - target_index).effective_context())
 		&"suit_imprint":
 			var card := _selected_card(cards_by_id, choices.cards[0])
-			var suit: int = choices.suit[0]
 			for half in [card.first, card.second]:
-				if not half.is_joker():
-					_set_suit(half, suit)
+				_set_suit(half, choices.suit[0])
 		&"suit_exchange":
 			var first := _selected_half(cards_by_id, choices.halves[0])
 			var second := _selected_half(cards_by_id, choices.halves[1])
@@ -108,62 +93,70 @@ static func apply(
 				var half := _selected_half(cards_by_id, selection)
 				var step := 1 if operation == &"shift_suit" else 1 + rng.pick_index(suit_count - 1)
 				_set_suit(half, posmod(half.effective_suit() + step, suit_count))
-		&"set_context":
-			var card := _selected_card(cards_by_id, choices.cards[0])
-			var context: int = definition.effect_parameters.context
-			for half in [card.first, card.second]:
-				if not half.is_joker():
-					half.apply_overrides(
-						context, half.effective_rank(), half.effective_suit()
-					)
+		&"set_context", &"random_card_contexts", &"random_rank", &"shift_context", &"mirror_rank":
+			for card_id in choices.cards:
+				var card := _selected_card(cards_by_id, card_id)
+				for half: HalfCardState in [card.first, card.second]:
+					match operation:
+						&"set_context":
+							_set_context(half, definition.effect_parameters.context)
+						&"random_card_contexts":
+							_set_context(half, rng.pick_index(3))
+						&"random_rank":
+							var ranks: Array = definition.effect_parameters.ranks
+							_set_rank(half, ranks[rng.pick_index(ranks.size())])
+						&"shift_context":
+							var step: int = context_direction * definition.effect_parameters.relative_direction
+							_set_context(half, posmod(half.effective_context() + step, 3))
+						&"mirror_rank":
+							_set_rank(half, 11 - maxi(1, half.effective_rank()))
 		&"random_context":
-			for selected_half in choices.halves:
-				var card := _selected_card(cards_by_id, selected_half.card_id)
-				var half = card.half_at(selected_half.half_index)
-				if not half.is_joker():
-					half.apply_overrides(
-						rng.pick_index(3), half.effective_rank(), half.effective_suit()
-					)
-		&"random_card_contexts":
-			for card_id in choices.cards:
-				var card := _selected_card(cards_by_id, card_id)
-				for half in [card.first, card.second]:
-					if not half.is_joker():
-						half.apply_overrides(
-							rng.pick_index(3), half.effective_rank(), half.effective_suit()
-						)
-		&"random_rank":
-			var ranks: Array = definition.effect_parameters.ranks
-			for card_id in choices.cards:
-				var card := _selected_card(cards_by_id, card_id)
-				for half in [card.first, card.second]:
-					if not half.is_joker():
-						var rank: int = ranks[rng.pick_index(ranks.size())]
-						half.apply_overrides(
-							half.effective_context(), rank, half.effective_suit()
-						)
-		&"shift_context":
-			var relative_direction: int = definition.effect_parameters.relative_direction
-			for card_id in choices.cards:
-				var card := _selected_card(cards_by_id, card_id)
-				for half in [card.first, card.second]:
-					if not half.is_joker():
-						var shifted_context := posmod(
-							half.effective_context()
-							+ context_direction * relative_direction,
-							3
-						)
-						half.apply_overrides(
-							shifted_context, half.effective_rank(), half.effective_suit()
-						)
-		&"mirror_rank":
-			var card := _selected_card(cards_by_id, choices.cards[0])
-			for half in [card.first, card.second]:
-				if not half.is_joker():
-					half.apply_overrides(
-						half.effective_context(), 11 - half.effective_rank(),
-						half.effective_suit()
-					)
+			for selection: Dictionary in choices.halves:
+				_set_context(_selected_half(cards_by_id, selection), rng.pick_index(3))
+
+
+static func targets_half(choices: Dictionary, card_id: StringName, half_index: int) -> bool:
+	for id in choices.get("cards", []):
+		if StringName(id) == card_id:
+			return true
+	for target: Dictionary in choices.get("halves", []):
+		if StringName(target.card_id) == card_id and target.half_index == half_index:
+			return true
+	return false
+
+
+static func validate_joker_choices(hand: Array, targets: Dictionary, choices: Variant) -> StringName:
+	if not choices is Array or choices.size() > hand.size() * 2:
+		return &"malformed_joker_choice"
+	var cards := _cards_by_id(hand)
+	var seen := {}
+	for choice in choices:
+		if not choice is Dictionary or not _is_identifier(choice.get("card_id")):
+			return &"malformed_joker_choice"
+		var half_index: Variant = choice.get("half_index")
+		if not half_index is int or half_index not in [0, 1]:
+			return &"invalid_joker_half_index"
+		var id := StringName(choice.card_id)
+		if not targets_half(targets, id, half_index):
+			return &"invalid_manipulation_joker_target"
+		var key := [id, half_index]
+		if seen.has(key):
+			return &"duplicate_joker_choice"
+		seen[key] = true
+		if not _selected_half(cards, choice).is_joker():
+			return &"joker_choice_for_normal_half"
+		var error := HalfCardState.joker_choice_error(choice.get("context"), choice.get("suit"), choice.get("rank"))
+		if not error.is_empty():
+			return error
+	return &""
+
+
+static func apply_joker_choices(hand: Array, choices: Array) -> void:
+	if choices.is_empty():
+		return
+	var cards := _cards_by_id(hand)
+	for choice: Dictionary in choices:
+		_selected_half(cards, choice).set_joker_choice(choice.context, choice.suit, choice.rank)
 
 
 static func _validate_count(step: Dictionary, selected_count: int) -> StringName:
@@ -267,7 +260,15 @@ static func _selected_half(cards_by_id: Dictionary, selection: Dictionary) -> Ha
 
 
 static func _set_suit(half: HalfCardState, suit: int) -> void:
-	half.apply_overrides(half.effective_context(), half.effective_rank(), suit)
+	half.apply_effective_face(half.effective_context(), half.effective_rank(), suit)
+
+
+static func _set_context(half: HalfCardState, context: int) -> void:
+	half.apply_effective_face(context, half.effective_rank(), half.effective_suit())
+
+
+static func _set_rank(half: HalfCardState, rank: int) -> void:
+	half.apply_effective_face(half.effective_context(), rank, half.effective_suit())
 
 
 static func _is_identifier(value: Variant) -> bool:

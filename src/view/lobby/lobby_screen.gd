@@ -6,7 +6,7 @@ signal add_bot_requested
 signal remove_bot_requested(bot_id: StringName)
 signal bot_difficulty_requested(bot_id: StringName, difficulty: int)
 signal bot_avatar_requested(bot_id: StringName, avatar: String)
-signal practice_avatar_requested(avatar: String)
+signal player_avatar_requested(avatar: String)
 signal ready_requested(ready: bool)
 signal start_requested
 signal leave_requested
@@ -92,7 +92,7 @@ func render(model: Dictionary) -> void:
 	if not is_practice:
 		_counts.text += "   •   %d / 4 spectators" % spectator_count
 	_add_bot.disabled = not bool(_model.get("can_add_bot", false))
-	_add_bot.tooltip_text = (
+	_add_bot.accessibility_description = (
 		"The player seats are full" if _add_bot.disabled else "Add a computer-controlled opponent"
 	)
 	_render_players(_model.get("players", []))
@@ -163,8 +163,8 @@ func show_error(reason: StringName) -> void:
 		&"config_locked": "The match has started. Player slots and settings are locked.",
 		&"host_only": "Only the host can edit player slots and settings.",
 		&"invalid_bot_difficulty": "Choose Easy, Standard, or Hard for this bot.",
-		&"practice_only": "This avatar picker is available in Practice.",
 		&"invalid_avatar": "Choose an avatar from the list.",
+		&"avatar_update_failed": "Your avatar could not be updated. Try again.",
 		&"avatar_in_use": "That avatar is already in use at this table.",
 		&"unknown_bot": "That bot is no longer in the lobby.",
 		&"lobby_unavailable": "The lobby is unavailable. Return to the menu and try again.",
@@ -195,6 +195,8 @@ func _render_players(player_models: Array) -> void:
 	for player in player_models:
 		if not player is Dictionary:
 			continue
+		if not bool(player.get("spectator", false)) and not bool(player.get("active", true)):
+			continue
 		var surface := PanelContainer.new()
 		surface.add_theme_stylebox_override("panel", preload("res://themes/shift_panel.tres"))
 		var row := HBoxContainer.new()
@@ -210,7 +212,6 @@ func _render_players(player_models: Array) -> void:
 		var name_label := Label.new()
 		name_label.name = "PlayerName"
 		name_label.text = str(player.get("name", "Player"))
-		name_label.tooltip_text = name_label.text
 		name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		name_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		name_label.add_theme_font_size_override("font_size", 28)
@@ -240,16 +241,23 @@ func _render_human_controls(row: HBoxContainer, player: Dictionary) -> void:
 	status.add_theme_font_size_override("font_size", 21)
 	status.add_theme_color_override("font_color", Color("a7d8c4") if status.text == "Ready" else Color("adbac9"))
 	row.add_child(status)
-	if not _can_edit_settings() or not bool(_model.get("is_practice", false)):
+	if not _can_change_player_avatar(player):
 		return
-	if str(player.get("player_id", "")) != str(_model.get("private_player_id", "")):
-		return
-	var picker := _avatar_picker("PlayerAvatar", "Choose your Practice portrait", player, GameTypes.AVATAR_IDS)
+	var picker := _avatar_picker("PlayerAvatar", "Choose your portrait", player, GameTypes.AVATAR_IDS)
+	picker.text = "Change Avatar"
 	picker.get_popup().id_pressed.connect(func(index: int):
-		if _can_request_roster_change():
-			practice_avatar_requested.emit(GameTypes.AVATAR_IDS[index])
+		if not _rendering and not _settings_open and _can_change_player_avatar(player):
+			player_avatar_requested.emit(GameTypes.AVATAR_IDS[index])
 	)
 	row.add_child(picker)
+
+
+func _can_change_player_avatar(player: Dictionary) -> bool:
+	var local_id := str(_model.get("private_player_id", ""))
+	return (
+		not local_id.is_empty() and str(player.get("player_id", "")) == local_id
+		and not bool(_model.get("match_started", false)) and bool(player.get("connected", true))
+	)
 
 
 func _render_bot_controls(row: HBoxContainer, player: Dictionary) -> void:
@@ -266,7 +274,7 @@ func _render_bot_controls(row: HBoxContainer, player: Dictionary) -> void:
 	var bot_id := StringName(player.get("player_id", ""))
 	var options := OptionButton.new()
 	options.name = "BotDifficulty"
-	options.tooltip_text = "Difficulty for %s" % str(player.get("name", "this bot"))
+	options.accessibility_name = "Difficulty for %s" % str(player.get("name", "this bot"))
 	options.custom_minimum_size.y = 40
 	options.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	options.add_theme_font_size_override("font_size", 21)
@@ -289,7 +297,7 @@ func _render_bot_controls(row: HBoxContainer, player: Dictionary) -> void:
 	var remove := Button.new()
 	remove.name = "RemoveBotButton"
 	remove.text = "Remove"
-	remove.tooltip_text = "Remove %s" % str(player.get("name", "this bot"))
+	remove.accessibility_name = "Remove %s" % str(player.get("name", "this bot"))
 	remove.custom_minimum_size.y = 40
 	remove.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	remove.add_theme_font_size_override("font_size", 21)
@@ -301,11 +309,11 @@ func _render_bot_controls(row: HBoxContainer, player: Dictionary) -> void:
 	row.add_child(remove)
 
 
-func _avatar_picker(node_name: String, help_text: String, player: Dictionary, available: Array) -> MenuButton:
+func _avatar_picker(node_name: String, description: String, player: Dictionary, available: Array) -> MenuButton:
 	var picker := MenuButton.new()
 	picker.name = node_name
 	picker.text = "Avatar"
-	picker.tooltip_text = help_text
+	picker.accessibility_description = description
 	picker.custom_minimum_size.y = 40
 	picker.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	picker.add_theme_font_size_override("font_size", 21)

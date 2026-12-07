@@ -39,13 +39,14 @@ func test_hand_shape_catalog_has_sixteen_unique_factor_category_sign_combination
 	assert_eq(context_count, 6)
 
 
-func test_hand_shape_cards_target_players_and_adjust_the_factor_by_half() -> void:
+func test_hand_shape_cards_target_players_and_use_the_printed_factor_delta() -> void:
 	for definition in AbilityCatalog.hand_shape_designs():
 		assert_eq(definition.timing, AbilityDefinition.Timing.HAND_SHAPE)
 		assert_eq(definition.effect_id, &"factor_modifier")
-		assert_eq(abs(definition.effect_parameters.numerator), 1)
+		var is_buff := definition.id.ends_with("_buff")
+		assert_eq(definition.effect_parameters.numerator, 1 if is_buff else -1)
 		assert_eq(definition.effect_parameters.denominator, 2)
-		assert_true(definition.rules_text.contains("0.5"))
+		assert_true(definition.rules_text.contains("+0.5" if is_buff else "−0.5"))
 		assert_eq(definition.choice_schema.steps.size(), 1)
 		assert_eq(definition.choice_schema.steps[0].kind, "player")
 

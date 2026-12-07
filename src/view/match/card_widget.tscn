@@ -123,29 +123,32 @@ offset_top = 4.0
 mouse_filter = 2
 theme_override_constants/separation = 0
 
-[node name="FirstChoices" type="HBoxContainer" parent="Face"]
+[node name="FirstChoices" type="VBoxContainer" parent="Face"]
 visible = false
 layout_mode = 1
 anchor_right = 1.0
 offset_left = 4.0
 offset_right = -4.0
 mouse_filter = 1
+theme_override_constants/separation = 2
 
-[node name="Context" type="OptionButton" parent="Face/FirstChoices"]
+[node name="Context" type="HBoxContainer" parent="Face/FirstChoices"]
 layout_mode = 2
-size_flags_horizontal = 3
-theme_override_font_sizes/font_size = 15
-fit_to_longest_item = false
+theme_override_constants/separation = 2
+alignment = 1
 
-[node name="Suit" type="OptionButton" parent="Face/FirstChoices"]
+[node name="SuitAndRank" type="HBoxContainer" parent="Face/FirstChoices"]
 layout_mode = 2
-size_flags_horizontal = 3
-theme_override_font_sizes/font_size = 15
-fit_to_longest_item = false
+theme_override_constants/separation = 6
+alignment = 1
 
-[node name="Rank" type="OptionButton" parent="Face/FirstChoices"]
+[node name="Suit" type="HBoxContainer" parent="Face/FirstChoices/SuitAndRank"]
 layout_mode = 2
-size_flags_horizontal = 3
+theme_override_constants/separation = 2
+
+[node name="Rank" type="OptionButton" parent="Face/FirstChoices/SuitAndRank"]
+custom_minimum_size = Vector2(54, 0)
+layout_mode = 2
 theme_override_font_sizes/font_size = 15
 fit_to_longest_item = false
 
@@ -166,29 +169,32 @@ offset_top = 4.0
 mouse_filter = 2
 theme_override_constants/separation = 0
 
-[node name="SecondChoices" type="HBoxContainer" parent="Face"]
+[node name="SecondChoices" type="VBoxContainer" parent="Face"]
 visible = false
 layout_mode = 1
 anchor_right = 1.0
 offset_left = 4.0
 offset_right = -4.0
 mouse_filter = 1
+theme_override_constants/separation = 2
 
-[node name="Context" type="OptionButton" parent="Face/SecondChoices"]
+[node name="Context" type="HBoxContainer" parent="Face/SecondChoices"]
 layout_mode = 2
-size_flags_horizontal = 3
-theme_override_font_sizes/font_size = 15
-fit_to_longest_item = false
+theme_override_constants/separation = 2
+alignment = 1
 
-[node name="Suit" type="OptionButton" parent="Face/SecondChoices"]
+[node name="SuitAndRank" type="HBoxContainer" parent="Face/SecondChoices"]
 layout_mode = 2
-size_flags_horizontal = 3
-theme_override_font_sizes/font_size = 15
-fit_to_longest_item = false
+theme_override_constants/separation = 6
+alignment = 1
 
-[node name="Rank" type="OptionButton" parent="Face/SecondChoices"]
+[node name="Suit" type="HBoxContainer" parent="Face/SecondChoices/SuitAndRank"]
 layout_mode = 2
-size_flags_horizontal = 3
+theme_override_constants/separation = 2
+
+[node name="Rank" type="OptionButton" parent="Face/SecondChoices/SuitAndRank"]
+custom_minimum_size = Vector2(54, 0)
+layout_mode = 2
 theme_override_font_sizes/font_size = 15
 fit_to_longest_item = false
 
@@ -222,25 +228,19 @@ mouse_filter = 1
 [node name="MoveLeft" type="Button" parent="Face/OrderControls"]
 custom_minimum_size = Vector2(42, 22)
 layout_mode = 2
-tooltip_text = "Move this card left"
+accessibility_name = "Move this card left"
 text = "◀"
 flat = true
 
 [node name="MoveRight" type="Button" parent="Face/OrderControls"]
 custom_minimum_size = Vector2(42, 22)
 layout_mode = 2
-tooltip_text = "Move this card right"
+accessibility_name = "Move this card right"
 text = "▶"
 flat = true
 
 [node name="Aura" type="Node2D" parent="."]
 
-[connection signal="item_selected" from="Face/FirstChoices/Context" to="." method="_on_first_context_selected"]
-[connection signal="item_selected" from="Face/FirstChoices/Suit" to="." method="_on_first_suit_selected"]
-[connection signal="item_selected" from="Face/FirstChoices/Rank" to="." method="_on_first_rank_selected"]
-[connection signal="item_selected" from="Face/SecondChoices/Context" to="." method="_on_second_context_selected"]
-[connection signal="item_selected" from="Face/SecondChoices/Suit" to="." method="_on_second_suit_selected"]
-[connection signal="item_selected" from="Face/SecondChoices/Rank" to="." method="_on_second_rank_selected"]
 [connection signal="gui_input" from="Face/FirstHit" to="." method="_on_first_gui_input"]
 [connection signal="gui_input" from="Face/SecondHit" to="." method="_on_second_gui_input"]
 [connection signal="pressed" from="Face/OrderControls/MoveLeft" to="." method="_on_move_left_pressed"]

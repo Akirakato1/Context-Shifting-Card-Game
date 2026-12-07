@@ -148,6 +148,45 @@ func test_end_awards_both_victory_modes_and_unlocks_then_resets_rematch() -> voi
 	assert_false(wins_controller.state.config.match_started)
 
 
+func test_score_race_awards_the_final_gap_after_applying_each_modifier_once() -> void:
+	var state := _main_two_state(59)
+	_stage_one_card(state, &"one", 10)
+	_stage_one_card(state, &"two", 6)
+	var winner = state.players[&"one"]
+	winner.locked_normal = NormalHandEvaluator.evaluate(winner.submitted_faces, [
+		NormalHandDefinition.new(&"high_card", 10, 1, &"high_card", Rational.new(2, 1)),
+	])
+	for definition in AbilityCatalog.hand_shape_designs():
+		match definition.id:
+			&"high_card_buff": _set_ability(state, &"one", 0, definition)
+			&"high_card_nerf": _set_ability(state, &"two", 0, definition)
+	var controller := MatchController.new(state)
+	controller.tick(0)
+
+	var buff := controller.submit(GameCommand.new(&"buff", &"one", CommandKinds.PLAY_PUBLIC_ABILITY, {
+		"copy_id": winner.ability_hand[0].copy_id, "target_player_id": "one",
+		"choices": {"target_player_id": ["one"]},
+	}), 10)
+	assert_true(buff.accepted, str(buff.error_code))
+	assert_eq(winner.provisional_score.final_score, 25)
+	var nerf := controller.submit(GameCommand.new(&"nerf", &"two", CommandKinds.PLAY_PUBLIC_ABILITY, {
+		"copy_id": state.players[&"two"].ability_hand[0].copy_id, "target_player_id": "one",
+		"choices": {"target_player_id": ["one"]},
+	}), 20)
+	assert_true(nerf.accepted, str(nerf.error_code))
+	assert_eq(winner.provisional_score.final_score, 20)
+
+	_ready_both(controller, 30)
+	var outcome = _first_event(controller.tick(1020), EventKinds.ROUND_FINALIZED)
+	assert_true(outcome != null)
+	if outcome != null:
+		assert_eq(outcome.payload.scores, {"one": 20, "two": 6})
+		assert_eq(outcome.payload.get("winner_id"), "one")
+		assert_eq(outcome.payload.get("points_awarded"), 14)
+	assert_eq(winner.finalized_score, 20)
+	assert_eq(winner.match_score, 14)
+
+
 func test_two_context_buff_updates_main_two_for_five_rise_and_three_fall() -> void:
 	var state := _main_two_state(58)
 	var player = state.players[&"one"]

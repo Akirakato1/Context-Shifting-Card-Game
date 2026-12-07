@@ -58,7 +58,7 @@ func test_suit_imprint_changes_both_ordinary_halves() -> void:
 	assert_eq(card.second.effective_context(), GameTypes.Context.FLOURISH)
 
 
-func test_suit_manipulations_change_only_selected_ordinary_suits() -> void:
+func test_suit_manipulations_change_only_selected_halves() -> void:
 	var left := _card(&"left")
 	var right := _card(&"right")
 	var choices := {"halves": [
@@ -86,7 +86,12 @@ func test_suit_manipulations_change_only_selected_ordinary_suits() -> void:
 	assert_eq(left.first.effective_context(), GameTypes.Context.RISE)
 	assert_eq([left.second.effective_suit(), right.first.effective_suit()], [1, 0])
 	left.first = HalfCardState.new(&"joker", 0, 0, -1, GameTypes.HalfKind.JOKER)
-	assert_eq(ManipulationResolver.validate(exchange, hand, choices), &"invalid_manipulation_choice")
+	left.first.set_joker_choice(GameTypes.Context.FALL, GameTypes.Suit.SEA, 8)
+	assert_eq(ManipulationResolver.validate(exchange, hand, choices), &"")
+	ManipulationResolver.apply(exchange, hand, choices, rng, 1)
+	assert_eq(right.second.effective_suit(), GameTypes.Suit.SEA)
+	assert_true(left.first.is_joker())
+	assert_eq(left.first.effective_rank(), 8)
 
 
 func test_fixed_context_infusions_change_both_ordinary_halves() -> void:
@@ -105,7 +110,7 @@ func test_fixed_context_infusions_change_both_ordinary_halves() -> void:
 		assert_eq(card.second.effective_context(), expected[id])
 
 
-func test_deterministic_operations_skip_jokers_and_valid_noop_still_resolves() -> void:
+func test_deterministic_operations_use_the_default_joker_face() -> void:
 	var joker := HalfCardState.new(
 		&"joker", GameTypes.Context.RISE, 0, HalfCardState.NO_SUIT,
 		GameTypes.HalfKind.JOKER
@@ -120,11 +125,13 @@ func test_deterministic_operations_skip_jokers_and_valid_noop_still_resolves() -
 	assert_eq(ManipulationResolver.validate(exchange, [mixed], choices), &"")
 	ManipulationResolver.apply(exchange, [mixed], choices, RandomSource.new(5), 1)
 	assert_true(joker.is_joker())
-	assert_eq(normal.effective_context(), GameTypes.Context.FLOURISH)
+	assert_eq(normal.effective_context(), GameTypes.Context.FALL)
+	assert_eq(joker.effective_context(), GameTypes.Context.FLOURISH)
 
 	var infusion := _definition(&"fall_infusion")
 	ManipulationResolver.apply(infusion, [mixed], choices, RandomSource.new(6), 1)
-	assert_eq(joker.effective_rank(), 0)
+	assert_eq(joker.effective_rank(), 1)
+	assert_eq(joker.effective_context(), GameTypes.Context.FALL)
 	assert_eq(normal.effective_context(), GameTypes.Context.FALL)
 
 

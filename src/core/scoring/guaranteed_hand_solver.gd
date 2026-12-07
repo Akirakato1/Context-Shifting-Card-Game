@@ -6,6 +6,7 @@ const DETERMINISTIC_OPERATIONS := [
 	&"suit_imprint", &"suit_exchange", &"shift_suit", &"mirror_rank",
 ]
 const MAX_CANDIDATES := 10
+const NO_JOKER_PREPARATION := [[]]
 # Base 13 keeps counts of up to twelve submitted halves in separate digits.
 const CONTEXT_WEIGHTS := [1, 13, 169]
 
@@ -13,6 +14,8 @@ enum Stop { NONE, KEEP_CANDIDATES, DISCARD_CANDIDATES }
 
 var _player_id: StringName
 var _hand: Array[FullCardState] = []
+var _has_jokers := false
+var _has_context_transfer := false
 var _locked_card_ids: Array[StringName]
 var _pending_manipulation: bool
 var _active_context: int
@@ -39,6 +42,7 @@ var _normal_results := {}
 var _context_results := {}
 var _joker_context_options_by_count := {}
 var _joker_ranks := {}
+var _field_rank_sets: Array[Array] = []
 var _ability_choices := {}
 var _best := {"score": 0, "submission": [], "hand_play": [], "main_2": []}
 var _best_hand: Array[FullCardState] = []
@@ -99,6 +103,7 @@ func solve_best_candidate() -> Dictionary:
 		for ability in _manipulations:
 			if ability.copy_id == play.copy_id:
 				hand = _copy_targets(hand, play.choices)
+				ManipulationResolver.apply_joker_choices(hand, play.get("joker_choices", []))
 				ManipulationResolver.apply(ability.definition, hand, play.choices, null, _context_direction)
 				break
 	var result := SubmissionEvaluator.evaluate(
@@ -141,6 +146,7 @@ func _capture_inputs(state: MatchState, player: PlayerState) -> void:
 	_active_context = state.active_context
 	_context_direction = state.context_direction
 	for card in player.hand:
+		_has_jokers = _has_jokers or card.first.is_joker() or card.second.is_joker()
 		_hand.append(FullCardState.new(card.card_id, _copy_half(card.first), _copy_half(card.second)))
 	for definition in state.config.normal_definitions:
 		_normal_definitions.append(NormalHandDefinition.new(
@@ -153,6 +159,9 @@ func _capture_inputs(state: MatchState, player: PlayerState) -> void:
 			_copy_rational(definition.multiplier), definition.broad_category_id))
 	for field in state.ability_deck.active_fields():
 		_fields.append(FieldState.new(_copy_ability(field.ability), field.source_player_id))
+		var parameters := field.ability.definition.effect_parameters
+		if parameters.get("field_rule", "") == FieldEffectResolver.PER_SELECTED_RANK_SET:
+			_field_rank_sets.append(parameters.ranks.duplicate())
 	_contexts = FieldEffectResolver.active_contexts(_active_context, _fields)
 	for modifier in player.factor_modifiers:
 		_modifiers.append(ScoringTypes.FactorModifier.new(modifier.factor_id, modifier.category_id,
@@ -164,6 +173,8 @@ func _capture_inputs(state: MatchState, player: PlayerState) -> void:
 			if definition.timing == AbilityDefinition.Timing.HAND_MANIPULATION:
 				if StringName(parameters.get("operation", "")) in DETERMINISTIC_OPERATIONS:
 					_manipulations.append(_copy_ability(ability))
+					if parameters.operation in [&"context_exchange", &"context_convergence"]:
+						_has_context_transfer = true
 			elif definition.allows_phase(GameTypes.Phase.MAIN_2) and definition.effect_id == &"factor_modifier":
 				var delta := Rational.new(parameters.numerator, parameters.denominator)
 				if delta.numerator > 0:
@@ -230,24 +241,85 @@ func _search(
 		for choices: Dictionary in _legal_choices(ability.definition, hand):
 			if _collect_candidates and _is_cancelled():
 				return
-			var next_hand := _copy_targets(hand, choices)
-			ManipulationResolver.apply(ability.definition, next_hand, choices, null, _context_direction)
-			var next_key := _hand_key(next_hand)
-			if next_key == hand_key:
+			var preparations := _joker_transfer_choices(ability.definition, hand, choices) if _has_jokers else NO_JOKER_PREPARATION
+			for joker_choices: Array in preparations:
+				var next_hand := _copy_targets(hand, choices)
+				ManipulationResolver.apply_joker_choices(next_hand, joker_choices)
+				ManipulationResolver.apply(ability.definition, next_hand, choices, null, _context_direction)
+				var next_key := _hand_key(next_hand)
+				if next_key == hand_key:
+					continue
+				var play := {"copy_id": ability.copy_id, "choices": choices}
+				if not joker_choices.is_empty():
+					play["joker_choices"] = joker_choices
+				plays.append(play)
+				_search(next_hand, next_remaining, plays, next_key, next_depth)
+				plays.pop_back()
+
+
+func _joker_transfer_choices(definition: AbilityDefinition, hand: Array[FullCardState], choices: Dictionary) -> Array:
+	var operation := StringName(definition.effect_parameters.get("operation", ""))
+	var donor_card: FullCardState
+	var donor_index := -1
+	var property := "context"
+	match operation:
+		&"context_exchange", &"context_convergence":
+			for card in hand:
+				if card.card_id != choices.cards[0]:
+					continue
+				if card.first.is_joker() == card.second.is_joker():
+					break
+				donor_index = 0 if card.first.is_joker() else 1
+				if operation == &"context_convergence" and donor_index == choices.half_index[0]:
+					break
+				donor_card = card
+				break
+		&"suit_exchange":
+			property = "suit"
+			for target: Dictionary in choices.halves:
+				for card in hand:
+					if card.card_id == target.card_id and card.half_at(target.half_index).is_joker():
+						if donor_card != null:
+							return NO_JOKER_PREPARATION
+						donor_card = card
+						donor_index = target.half_index
+						break
+	if donor_card == null:
+		return NO_JOKER_PREPARATION
+
+	# Changes confined to Jokers can be reproduced in the submission picker.
+	# Branch only on a Joker trait that an ability can transfer to an ordinary half.
+	var donor := donor_card.half_at(donor_index)
+	var options: Array = []
+	for value in 3:
+		if property == "context" and value not in _contexts:
+			var other := donor_card.half_at(1 - donor_index)
+			# A locally edited inactive context needs the Joker to be on the bottom.
+			if other.effective_context() not in _contexts and value != donor.effective_context():
 				continue
-			plays.append({"copy_id": ability.copy_id, "choices": choices})
-			_search(next_hand, next_remaining, plays, next_key, next_depth)
-			plays.pop_back()
+		var prep := {
+			"card_id": donor_card.card_id, "half_index": donor_index,
+			"context": donor.effective_context(), "suit": donor.effective_suit(),
+			"rank": donor.effective_rank(),
+		}
+		prep[property] = value
+		options.append([prep])
+	return options
 
 
 func _hand_key(hand: Array[FullCardState]) -> String:
 	var values := PackedByteArray()
 	for card in hand:
-		for half: HalfCardState in [card.first, card.second]:
-			# Copies and positions are fixed throughout a search. Joker choices can be freely reset.
-			var value := 0 if half.is_joker() else (
-				1 + half.effective_context() * 30 + (half.effective_rank() - 1) * 3 + half.effective_suit()
-			)
+		for index in 2:
+			var half := card.half_at(index)
+			var value := 0
+			if not half.is_joker():
+				value = 1 + half.effective_context() * 30 + (half.effective_rank() - 1) * 3 + half.effective_suit()
+			elif _has_context_transfer:
+				var other := card.half_at(1 - index)
+				# A stored inactive face can be transferred even when it cannot currently be picked.
+				if not other.is_joker() and other.effective_context() not in _contexts and half.effective_context() not in _contexts:
+					value = 91 + half.effective_context()
 			values.append(value)
 	return values.hex_encode()
 
@@ -308,7 +380,12 @@ func _copy_half(half: HalfCardState) -> HalfCardState:
 	var copy := HalfCardState.new(half.copy_id, half.base_context, half.base_rank, half.base_suit, half.kind)
 	if half.joker_override:
 		copy.make_joker()
-	elif not half.is_joker():
+	if half.is_joker():
+		if half.joker_suit != HalfCardState.NO_SUIT:
+			copy.set_joker_choice(half.effective_context(), half.effective_suit(), half.effective_rank())
+		elif half.joker_context != HalfCardState.NO_OVERRIDE:
+			copy.initialize_joker_context(half.joker_context)
+	else:
 		copy.apply_overrides(half.effective_context(), half.effective_rank(), half.effective_suit())
 	return copy
 
@@ -416,7 +493,10 @@ func _score_submission(hand: Array[FullCardState], selections: Array, plays: Arr
 			var half := card.half_at(index)
 			var selected: bool = index == selection.half_index
 			if half.is_joker():
-				var choice := {"half_index": index, "rank": 0, "suit": 0, "context": 0}
+				var choice := {
+					"half_index": index, "rank": half.effective_rank(),
+					"suit": half.effective_suit(), "context": half.effective_context(),
+				}
 				selection.joker_choices.append(choice)
 				if selected:
 					selected_jokers.append(choice)
@@ -427,7 +507,7 @@ func _score_submission(hand: Array[FullCardState], selections: Array, plays: Arr
 				if selected:
 					ordinary.append(ScoringTypes.SelectedCardFace.new(card.card_id, index,
 						half.effective_rank(), half.effective_suit()))
-	# An all-Joker hand can never beat the zero-point pass.
+	# An all-Joker hand scores zero. Bots handle clearing those cards at submission time.
 	if ordinary.is_empty():
 		return
 	var all_jokers := selected_jokers + bottom_jokers
@@ -490,10 +570,14 @@ func _remember_plan(score: int, selections: Array, plays: Array, buffs: Array) -
 			_plans_by_score.clear()
 	var prior: Dictionary = _plans_by_score.get(score, {})
 	if not prior.is_empty():
-		if prior.hand_play.size() < plays.size():
+		var extra_cards: int = 0 if _best_only else selections.size() - prior.submission.size()
+		if extra_cards < 0:
 			return
-		if prior.hand_play.size() == plays.size() and prior.main_2.size() <= buffs.size():
-			return
+		if extra_cards == 0:
+			if prior.hand_play.size() < plays.size():
+				return
+			if prior.hand_play.size() == plays.size() and prior.main_2.size() <= buffs.size():
+				return
 	_plans_by_score[score] = {
 		"score": score,
 		"submission": selections.duplicate(true),
@@ -585,14 +669,13 @@ func _rank_options(ordinary: Array[ScoringTypes.SelectedCardFace], suits: Array)
 	var key := str([fixed_ranks, suits.size(), _is_uniform(ordinary, suits)])
 	if _joker_ranks.has(key):
 		return _joker_ranks[key]
-	var best_value: Rational
-	var best_ranks: Array = []
+	var best_by_rank_fields := {}
 	var by_components := {}
 	var faces := ordinary.duplicate()
 	for suit: int in suits:
 		faces.append(ScoringTypes.SelectedCardFace.new(&"joker", 0, 0, suit, true))
-	# Joker ranks affect only the card-hand components and can share one representative
-	# assignment when those components match.
+	# Assignments can share a representative when their card-hand components and
+	# the number of matches for each active rank field are the same.
 	for ranks: Array in _combinations(range(11), suits.size(), true):
 		if _collect_candidates and _is_cancelled():
 			return []
@@ -601,21 +684,32 @@ func _rank_options(ordinary: Array[ScoringTypes.SelectedCardFace], suits: Array)
 		var normal := _normal_result(faces)
 		if not normal.is_valid:
 			continue
+		var field_matches := PackedByteArray()
+		for rank_set in _field_rank_sets:
+			var count := 0
+			for rank in ranks:
+				if rank in rank_set:
+					count += 1
+			field_matches.append(count)
 		if _collect_candidates:
 			var components := normal.components.map(func(component: ScoringTypes.MultiplierComponent):
 				return [component.category_id, component.value.numerator, component.value.denominator])
-			if not by_components.has(components):
-				by_components[components] = ranks
+			var score_key := [components, field_matches]
+			if not by_components.has(score_key):
+				by_components[score_key] = ranks
 		else:
 			var value := ScoreCalculator.calculate(faces, normal, null, _all_modifiers).card_hand_unclamped
-			if best_value == null or value.compare_to(best_value) > 0:
-				best_value = value
-				best_ranks = ranks
-	# If a custom catalog has no valid rank shape, leave submission validation to the evaluator.
-	if best_ranks.is_empty():
-		best_ranks.resize(suits.size())
-		best_ranks.fill(0)
-	var options := by_components.values() if _collect_candidates else [best_ranks]
+			var best: Dictionary = best_by_rank_fields.get(field_matches, {})
+			if best.is_empty() or value.compare_to(best.value) > 0:
+				best_by_rank_fields[field_matches] = {"value": value, "ranks": ranks}
+	var options := by_components.values() if _collect_candidates else best_by_rank_fields.values().map(
+		func(best: Dictionary): return best.ranks
+	)
+	if options.is_empty() and not _collect_candidates:
+		var no_ranks: Array = []
+		no_ranks.resize(suits.size())
+		no_ranks.fill(0)
+		options.append(no_ranks)
 	_joker_ranks[key] = options
 	return options
 

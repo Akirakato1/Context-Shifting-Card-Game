@@ -23,9 +23,12 @@ func test_history_opens_upward_and_lists_named_public_plays_and_scores() -> void
 	})
 	var drawer: Control = table.get_node_or_null("AbilityHistory/Drawer")
 	assert_true(drawer != null)
+	assert_eq(table.get_node("HelpButton").tooltip_text, "")
 	if drawer != null:
 		var toggle: Button = table.get_node("AbilityHistory/Toggle")
 		assert_false(drawer.visible)
+		assert_eq(toggle.tooltip_text, "")
+		assert_eq(toggle.accessibility_name, "Match history")
 		var motion := InputEventMouseMotion.new()
 		motion.position = toggle.get_global_transform_with_canvas() * (toggle.size * 0.5)
 		table.get_viewport().push_input(motion, true)
@@ -33,23 +36,35 @@ func test_history_opens_upward_and_lists_named_public_plays_and_scores() -> void
 		toggle.pressed.emit()
 		await Engine.get_main_loop().process_frame
 		assert_true(drawer.visible)
+		assert_eq(toggle.tooltip_text, "")
 		assert_true(drawer.get_global_rect().end.y <= toggle.get_global_rect().position.y)
 		var rows := drawer.get_node("Margin/Layout/Scroll/Rows")
 		var latest := rows.get_child(0) as VBoxContainer
 		var previous := rows.get_child(1) as VBoxContainer
 		assert_true(latest != null and previous != null, "History separates turns into sections")
 		if latest != null and previous != null:
-			assert_eq(latest.get_node("Heading").text, "ROUND 3")
-			assert_true(latest.get_child(2).get_parsed_text().begins_with("Clock moved to"))
-			assert_eq(previous.get_node("Heading").text, "ROUND 2")
+			var clock := latest.get_child(2) as RichTextLabel
+			assert_true(clock.get_parsed_text().begins_with("Clock moved to"))
+			assert_eq(clock.tooltip_text, "")
+			assert_eq(clock.accessibility_name, "Clock moved to Flourish")
 			assert_true(previous.get_child(0) is HSeparator)
-			assert_true(previous.get_child(2).text.contains("Ren wins"))
-			assert_true(previous.get_child(2).text.contains("+18 match points"))
-			assert_true(previous.get_child(2).text.contains("Ren 30"))
-			assert_true(previous.get_child(3).text.contains("Mira → Ren"))
-			assert_false(previous.get_child(3).text.contains("private_copy_419"))
+			var heading := previous.get_node("Heading") as RichTextLabel
+			var result := previous.get_child(2) as RichTextLabel
+			var ability := previous.get_child(3) as RichTextLabel
+			assert_true(heading != null and result != null and ability != null, "History uses rich text for keywords and numbers")
+			if heading != null and result != null and ability != null:
+				assert_eq(latest.get_node("Heading").get_parsed_text(), "ROUND 3")
+				assert_eq(heading.get_parsed_text(), "ROUND 2")
+				assert_true(result.get_parsed_text().contains("Ren wins"))
+				assert_true(result.get_parsed_text().contains("+18 match points"))
+				assert_true(result.get_parsed_text().contains("Ren 30"))
+				assert_true(ability.get_parsed_text().contains("Pair Breaker  ·  Mira → Ren"))
+				assert_false(ability.get_parsed_text().contains("private_copy_419"))
+				for label in [heading, result, ability]:
+					assert_eq(label.get_theme_color("default_color"), Color.WHITE)
 		toggle.pressed.emit()
 		assert_false(drawer.visible)
+		assert_eq(toggle.tooltip_text, "")
 	table.queue_free()
 	await Engine.get_main_loop().process_frame
 
@@ -112,12 +127,14 @@ func test_practice_match_menu_stays_centered_with_separate_options_in_every_phas
 	var toggle: Button = table.get_node("MenuButton")
 	var settings: Button = menu.get_node("Options/Settings")
 	var leave: Button = menu.get_node("Options/Leave")
+	var confirm: ConfirmationDialog = table.get_node("ConfirmLeave")
 	for phase in [GameTypes.Phase.START, GameTypes.Phase.MAIN_1, GameTypes.Phase.HAND_PLAY,
 		GameTypes.Phase.MAIN_2, GameTypes.Phase.END]:
 		table.render({"phase": phase, "round_number": 1, "is_practice": true, "private_player_id": "host"})
 		toggle.pressed.emit()
 		await Engine.get_main_loop().process_frame
 		assert_true(menu.visible)
+		assert_false(confirm.visible, "Opening Menu should only show the menu")
 		assert_true(menu.get_global_rect().get_center().is_equal_approx(table.get_global_rect().get_center()))
 		assert_false(settings.get_global_rect().intersects(leave.get_global_rect()))
 		assert_false(menu.get_global_rect().intersects(toggle.get_global_rect()))
@@ -126,6 +143,29 @@ func test_practice_match_menu_stays_centered_with_separate_options_in_every_phas
 		assert_true(focus != null and focus.border_width_bottom > 0
 			and focus.border_width_top == 0 and focus.border_width_left == 0 and focus.border_width_right == 0)
 		toggle.pressed.emit()
+	table.queue_free()
+	await Engine.get_main_loop().process_frame
+
+
+func test_leave_confirmation_can_only_open_from_the_visible_menu() -> void:
+	var table := MatchScene.instantiate() as MatchScreen
+	Engine.get_main_loop().root.add_child(table)
+	var toggle: Button = table.get_node("MenuButton")
+	var menu: Control = table.get_node("MatchMenu")
+	var leave: Button = menu.get_node("Options/Leave")
+	var confirm: ConfirmationDialog = table.get_node("ConfirmLeave")
+	assert_false(confirm.visible)
+	leave.pressed.emit()
+	assert_false(confirm.visible, "A stale Leave action cannot open the dialog while the menu is closed")
+	if confirm.visible:
+		confirm.hide()
+	toggle.pressed.emit()
+	assert_true(menu.visible)
+	assert_false(confirm.visible)
+	leave.pressed.emit()
+	assert_true(confirm.visible)
+	assert_false(menu.visible)
+	confirm.hide()
 	table.queue_free()
 	await Engine.get_main_loop().process_frame
 

@@ -48,7 +48,7 @@ func test_catalog_uses_public_definitions_including_zero_copies() -> void:
 			}],
 			"context": [{
 				"display_name": "Custom Context", "rules_text": "Four Rise halves.",
-				"priority": 9, "multiplier": {"numerator": 3, "denominator": 2},
+				"priority": 99, "multiplier": {"numerator": 4, "denominator": 3},
 			}],
 		},
 	})
@@ -66,10 +66,13 @@ func test_catalog_uses_public_definitions_including_zero_copies() -> void:
 	assert_true("Sample Buff" in buff_text and "3 copies" in buff_text)
 	var rules_tabs := modal.find_child("RulesTabs", true, false) as TabContainer
 	var hand_text := _label_text(rules_tabs.get_tab_control(1))
-	assert_true("Custom Straight" in hand_text and "×2.25" in hand_text and "99" in hand_text)
-	assert_true("3 · 4 · 5 · 6" in hand_text and "Flush" in hand_text)
+	assert_true("Custom Straight" in hand_text and "×2.25" in hand_text)
+	assert_false("priority" in hand_text.to_lower() or "99" in hand_text)
+	assert_true("3 · 4 · 5 · 6" in hand_text and "flush" in hand_text.to_lower())
 	var context_text := _label_text(rules_tabs.get_tab_control(2))
 	assert_true("both halves" in context_text and "Four Rise halves." in context_text)
+	assert_true("×1.333333" in context_text)
+	assert_false("priority" in context_text.to_lower() or "99" in context_text)
 	assert_false("SECRET HAND" in _label_text(modal))
 	modal.free()
 
@@ -92,20 +95,64 @@ func test_ability_card_uses_supplied_category_backdrop_and_frame() -> void:
 	card.free()
 
 
-func test_help_lists_named_context_tiers_alongside_the_required_counts() -> void:
+func test_context_hand_sections_name_each_variant_once_above_shared_tiers() -> void:
 	var modal := _create_modal()
 	if modal == null:
 		return
 	modal.open()
 	var tabs := modal.find_child("RulesTabs", true, false) as TabContainer
-	var context_text := _label_text(tabs.get_tab_control(2))
-	assert_true("Four Renaissance" in context_text)
-	assert_true("Submit at least 4 Rise and 4 Flourish halves." in context_text)
-	assert_true("Twelve Golden Age" in context_text)
+	var context := tabs.get_tab_control(2)
+	var rows := context.find_child("HandRows", true, false)
+	assert_eq(rows.get_child_count(), 22, "16 tiers, three headings, and three name legends")
+	var expected := {
+		"Single Context": ["Ascent · Rise", "Golden Age · Flourish", "Descent · Fall"],
+		"Two Contexts": ["Renaissance · Rise + Flourish", "Upheaval · Rise + Fall", "Afterglow · Flourish + Fall"],
+		"Three Contexts": ["Full Cycle · Rise + Flourish + Fall"],
+	}
+	var headings := rows.find_children("HandTypeHeading*", "Label", false, false)
+	assert_eq(headings.size(), 3)
+	for heading: Label in headings:
+		var names := _label_text(rows.get_child(heading.get_index() + 1))
+		for variant: String in expected.get(heading.text, []):
+			assert_true(variant in names, "Missing name mapping %s" % variant)
+	var context_text := _label_text(rows)
+	assert_eq(context_text.count("×1.875"), 2, "The single- and two-context tiers each show it once")
+	assert_false("Submit at least" in context_text, "The default context hands share concise requirements")
+	assert_true("12 halves each" in context_text and "4 halves each" in context_text)
+	var sort := context.find_child("HandSort", true, false) as OptionButton
+	sort.select(1)
+	sort.item_selected.emit(1)
+	assert_eq(rows.get_child_count(), 22, "Sorting keeps each context section and legend")
+	var full_cycle := rows.find_child("HandTypeHeading_three_contexts", false, false)
+	assert_true(full_cycle != null)
+	if full_cycle != null:
+		var first_tier := full_cycle.get_index() + 2
+		assert_true("×1.25" in _label_text(rows.get_child(first_tier)))
+		assert_true("×4" in _label_text(rows.get_child(first_tier + 3)))
 	modal.free()
 
 
-func test_hand_tabs_sort_by_exact_multiplier_and_group_independently() -> void:
+func test_context_tiers_with_different_multipliers_keep_their_own_requirements() -> void:
+	var modal := _create_modal()
+	var catalog := preload("res://src/view/app/scoring_reference.gd").default_catalog()
+	var context: Array = catalog.context.filter(func(entry: Dictionary):
+		return entry.id in [&"rise_flourish_4", &"rise_fall_4", &"flourish_fall_4"]
+	)
+	assert_eq(context.size(), 3)
+	if context.size() == 3:
+		context[0].multiplier = {"numerator": 2, "denominator": 1}
+	modal.render({"scoring_catalog": {"context": context}})
+	modal.open()
+	var tabs := modal.find_child("RulesTabs", true, false) as TabContainer
+	var rows := tabs.get_tab_control(2).find_child("HandRows", true, false)
+	var text := _label_text(rows)
+	assert_eq(rows.get_child_count(), 4)
+	assert_true("Four Renaissance" in text and "Four Upheaval" in text and "Four Afterglow" in text)
+	assert_eq(text.count("×1.875"), 2)
+	modal.free()
+
+
+func test_hand_tabs_always_group_and_sort_independently_by_exact_multiplier() -> void:
 	var modal := _create_modal()
 	var entries := [
 		{"id": "weak", "display_name": "Weak", "priority": 50,
@@ -122,24 +169,25 @@ func test_hand_tabs_sort_by_exact_multiplier_and_group_independently() -> void:
 	var context := tabs.get_tab_control(2)
 	var normal_rows := normal.find_child("HandRows", true, false)
 	var context_rows := context.find_child("HandRows", true, false)
-	assert_true("Weak" in _label_text(normal_rows.get_child(0)))
 	var sort := normal.find_child("HandSort", true, false) as OptionButton
+	assert_eq(sort.item_count, 2)
+	assert_eq(sort.get_item_text(0), "Highest multiplier")
+	assert_eq(sort.get_item_text(1), "Lowest multiplier")
+	assert_true(normal.find_child("GroupHandTypes", true, false) == null)
+	assert_true(context.find_child("GroupHandTypes", true, false) == null)
+	assert_eq(normal_rows.get_child_count(), 5)
+	assert_eq(context_rows.get_child_count(), 5)
+	assert_eq(normal_rows.get_child(0).text, "Flush")
+	assert_true("Strong" in _label_text(normal_rows.get_child(1)))
+	assert_eq(normal_rows.get_child(2).text, "Family")
+	var medium_text := _label_text(normal_rows.get_child(3))
+	assert_true("Medium" in medium_text and "×1.125" in medium_text)
 	sort.select(1)
 	sort.item_selected.emit(1)
-	assert_true("Strong" in _label_text(normal_rows.get_child(0)))
-	assert_true("Medium" in _label_text(normal_rows.get_child(1)))
-	assert_true("Weak" in _label_text(context_rows.get_child(0)))
-	var group := normal.find_child("GroupHandTypes", true, false) as CheckButton
-	group.set_pressed(true)
-	assert_eq(normal_rows.get_child(0).text, "Flush")
-	assert_eq(normal_rows.get_child(2).text, "Family")
-	assert_true("Medium" in _label_text(normal_rows.get_child(3)))
-	assert_true("Weak" in _label_text(normal_rows.get_child(4)))
-	assert_eq(context_rows.get_child_count(), 3)
-	sort.select(2)
-	sort.item_selected.emit(2)
 	assert_eq(normal_rows.get_child(0).text, "Family")
 	assert_true("Weak" in _label_text(normal_rows.get_child(1)))
+	assert_eq(context_rows.get_child(0).text, "Flush")
+	assert_true("Strong" in _label_text(context_rows.get_child(1)))
 	modal.free()
 
 
@@ -168,6 +216,21 @@ func test_ability_search_updates_across_categories_with_name_and_rules_terms() -
 	search.text_changed.emit("")
 	assert_true(tabs.visible)
 	assert_false(results.visible)
+	modal.free()
+
+
+func test_help_tabs_and_ability_search_have_no_hover_tooltips() -> void:
+	var modal := _create_modal()
+	modal.open()
+	var search := modal.find_child("AbilitySearch", true, false) as LineEdit
+	search.text = "suit"
+	search.text_changed.emit(search.text)
+	var controls_with_tooltips := PackedStringArray()
+	for control: Control in modal.find_children("*", "Control", true, false):
+		if not control.get_tooltip().is_empty():
+			controls_with_tooltips.append(str(modal.get_path_to(control)))
+	assert_true(controls_with_tooltips.is_empty(),
+		"Help must render its own content without hover popups (%d found)" % controls_with_tooltips.size())
 	modal.free()
 
 
@@ -221,5 +284,5 @@ func _label_text(node: Node) -> String:
 	for label in node.find_children("*", "Label", true, false):
 		result.append(label.text)
 	for label: RichTextLabel in node.find_children("*", "RichTextLabel", true, false):
-		result.append(label.tooltip_text if not label.tooltip_text.is_empty() else label.get_parsed_text())
+		result.append(label.accessibility_name if not label.accessibility_name.is_empty() else label.get_parsed_text())
 	return "\n".join(result)

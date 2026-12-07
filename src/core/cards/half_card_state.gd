@@ -5,6 +5,9 @@ const GameTypes = preload("res://src/core/common/game_types.gd")
 
 const NO_OVERRIDE := -1
 const NO_SUIT := -1
+const DEFAULT_JOKER_CONTEXT := GameTypes.Context.FALL
+const DEFAULT_JOKER_SUIT := GameTypes.Suit.MOUNTAIN
+const DEFAULT_JOKER_RANK := 1
 
 var copy_id: StringName
 var base_context: int
@@ -69,6 +72,17 @@ func make_joker() -> void:
 		joker_override = true
 
 
+func initialize_joker_context(context: int) -> void:
+	if is_joker() and joker_context == NO_OVERRIDE:
+		assert(context >= GameTypes.Context.RISE and context <= GameTypes.Context.FALL)
+		joker_context = context
+
+
+func refresh_joker_default(context: int, active_contexts: PackedInt32Array) -> void:
+	if is_joker() and joker_suit == NO_SUIT and joker_context not in active_contexts:
+		joker_context = context
+
+
 static func joker_choice_error(context: Variant, suit: Variant, rank: Variant = 0) -> StringName:
 	if not context is int or context < GameTypes.Context.RISE or context > GameTypes.Context.FALL:
 		return &"invalid_joker_context"
@@ -94,6 +108,13 @@ func apply_overrides(context: int, rank: int, suit: int) -> void:
 	_suit_override = suit
 
 
+func apply_effective_face(context: int, rank: int, suit: int) -> void:
+	if is_joker():
+		set_joker_choice(context, suit, rank)
+	else:
+		apply_overrides(context, rank, suit)
+
+
 func reset_effective() -> void:
 	_context_override = NO_OVERRIDE
 	_rank_override = NO_OVERRIDE
@@ -105,16 +126,18 @@ func reset_effective() -> void:
 
 
 func effective_context() -> int:
+	if is_joker():
+		return DEFAULT_JOKER_CONTEXT if joker_context == NO_OVERRIDE else joker_context
 	return base_context if _context_override == NO_OVERRIDE else _context_override
 
 
 func effective_rank() -> int:
-	if joker_override:
-		return 0
+	if is_joker():
+		return DEFAULT_JOKER_RANK if joker_suit == NO_SUIT else joker_rank
 	return base_rank if _rank_override == NO_OVERRIDE else _rank_override
 
 
 func effective_suit() -> int:
-	if joker_override:
-		return NO_SUIT
+	if is_joker():
+		return DEFAULT_JOKER_SUIT if joker_suit == NO_SUIT else joker_suit
 	return base_suit if _suit_override == NO_OVERRIDE else _suit_override

@@ -4,6 +4,7 @@ extends Control
 signal commit_requested(choices: Dictionary)
 signal closed(reason: StringName)
 signal selection_changed(kind: StringName, eligible: Array, selected: Array)
+signal target_selected
 
 const GameTypes := preload("res://src/core/common/game_types.gd")
 const GameIcons := preload("res://src/view/common/game_icons.gd")
@@ -50,7 +51,8 @@ func select_value(value: Variant) -> void:
 	if value not in eligible:
 		return
 	var key := str(step.get("key", "step_%d" % _current_step))
-	var selected: Array = _choices.get(key, []).duplicate(true)
+	var previous: Array = _choices.get(key, [])
+	var selected := previous.duplicate(true)
 	if _is_variable(step):
 		if value in selected:
 			selected.erase(value)
@@ -63,6 +65,8 @@ func select_value(value: Variant) -> void:
 		elif value not in selected and selected.size() < required:
 			selected.append(value)
 	_choices[key] = selected
+	if selected != previous:
+		target_selected.emit()
 	selection_changed.emit(
 		StringName(step.get("kind", "value")), eligible.duplicate(true),
 		selected.duplicate(true)
@@ -100,6 +104,13 @@ func current_step_index() -> int:
 	return _current_step
 
 
+func option_button(value: Variant) -> Button:
+	for button: Button in _options.get_children():
+		if button.get_meta("choice", null) == value:
+			return button
+	return null
+
+
 func cancel(reason: StringName = &"cancelled") -> void:
 	if not visible:
 		return
@@ -129,9 +140,10 @@ func _render_step() -> void:
 	if kind not in ["card", "full_card", "half_card"] and not selects_on_table:
 		for value in eligible:
 			var button := Button.new()
+			button.set_meta("choice", value)
 			if kind == "suit":
 				button.icon = GameIcons.suit(int(value))
-				button.tooltip_text = GameTypes.suit_name(int(value))
+				button.accessibility_name = GameTypes.suit_name(int(value))
 				button.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 				button.custom_minimum_size = Vector2(56, 44)
 				button.add_theme_constant_override("icon_max_width", 30)

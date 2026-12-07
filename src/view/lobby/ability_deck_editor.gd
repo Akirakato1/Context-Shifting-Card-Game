@@ -96,12 +96,12 @@ func _add_category(category: String, abilities: Array) -> void:
 		var id := str(entry.get("id", ""))
 		var label := Label.new()
 		label.text = str(entry.get("display_name", entry.get("label", id)))
-		label.tooltip_text = str(entry.get("rules_text", ""))
-		label.mouse_filter = Control.MOUSE_FILTER_STOP
 		label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		rows.add_child(label)
 		var copies := SpinBox.new()
 		copies.name = id
+		copies.accessibility_name = label.text
+		copies.accessibility_description = str(entry.get("rules_text", ""))
 		copies.custom_minimum_size.x = 100
 		copies.max_value = AbilityCatalog.MAX_RECIPE_COPIES_PER_ABILITY
 		copies.value = int(entry.get("copies", 0))

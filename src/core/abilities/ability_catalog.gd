@@ -25,12 +25,12 @@ static func manipulation_designs() -> Array[AbilityDefinition]:
 		),
 		_definition(
 			&"context_roulette", "Context Roulette",
-			"Select any number of full cards in your hand. Reroll each non-Joker half’s context independently. The current context can be rolled again.",
+			"Select any number of full cards in your hand. Reroll each half’s context independently. The current context can be rolled again.",
 			&"random_card_contexts", {}, [_variable_full_card_step()]
 		),
 		_definition(
 			&"suit_imprint", "Suit Imprint",
-			"Select 1 full card and 1 suit. Change both halves to that suit. Joker halves are unchanged.",
+			"Select 1 full card and 1 suit. Change both halves to that suit.",
 			&"suit_imprint", {}, [
 				_fixed_full_card_step(),
 				{"key": "suit", "kind": "suit", "count": 1,
@@ -40,20 +40,20 @@ static func manipulation_designs() -> Array[AbilityDefinition]:
 		),
 		_definition(
 			&"suit_exchange", "Suit Exchange",
-			"Select 2 non-Joker halves in your hand and swap their suits.",
+			"Select 2 halves in your hand and swap their suits.",
 			&"suit_exchange", {}, [{
-				"key": "halves", "kind": "half_card", "count": 2, "ordinary_only": true,
+				"key": "halves", "kind": "half_card", "count": 2,
 				"prompt": "Select 2 halves to exchange suits",
 			}]
 		),
 		_definition(
 			&"suit_shift", "Ride the Suit Cycle",
-			"Select 1 or 2 non-Joker halves. Advance each suit one step on the suit clock.",
+			"Select 1 or 2 halves. Advance each suit one step on the suit clock.",
 			&"shift_suit", {}, [_suit_half_step("Select 1 or 2 halves to shift their suits")]
 		),
 		_definition(
 			&"suit_roulette", "Suit Roulette",
-			"Select 1 or 2 non-Joker halves. Each changes to one of the other two suits at random.",
+			"Select 1 or 2 halves. Each changes to one of the other two suits at random.",
 			&"random_suit", {}, [_suit_half_step("Select 1 or 2 halves to reroll their suits")]
 		),
 		_fixed_context_definition(
@@ -95,9 +95,9 @@ static func hand_shape_designs() -> Array[AbilityDefinition]:
 		[&"context_hand", &"three_context", "Three Context"],
 	]
 	for item in categories:
-		for sign_value in [1, -1]:
-			var suffix := "buff" if sign_value > 0 else "nerf"
-			var signed_text := "+0.5" if sign_value > 0 else "−0.5"
+		for is_buff in [true, false]:
+			var suffix := "buff" if is_buff else "nerf"
+			var signed_text := "+0.5" if is_buff else "−0.5"
 			var factor_text := "Card Hand" if item[0] == &"card_hand" else "Context Hand"
 			result.append(AbilityDefinition.new(
 				StringName("%s_%s" % [item[1], suffix]),
@@ -105,10 +105,10 @@ static func hand_shape_designs() -> Array[AbilityDefinition]:
 				[&"hand_shape", StringName(suffix)],
 				&"factor_modifier", 0, &"",
 				{"factor_id": item[0], "category_id": item[1],
-				"numerator": sign_value, "denominator": 2},
+				"numerator": 1 if is_buff else -1, "denominator": 2},
 				{"steps": [{"key": "target_player_id", "kind": "player", "count": 1,
-				"prompt": "Select a player"}]},
-				"%s %s" % [item[2], "Buff" if sign_value > 0 else "Nerf"],
+				"prompt": "Click the primed card for yourself\nor click an opponent’s portrait"}]},
+				"%s %s" % [item[2], suffix.capitalize()],
 				"Target player gets %s %s multiplier if their %s category applies this round." % [signed_text, factor_text, item[2]]
 			))
 	return result
@@ -158,7 +158,7 @@ static func field_designs() -> Array[AbilityDefinition]:
 	]:
 		result.append(_field_definition(
 			item[0], item[1],
-			"Add +0.1 to each player's field multiplier per submitted non-Joker scoring face with an %s rank." % item[3],
+			"Add +0.1 to each player's field multiplier per scoring half with an %s rank." % item[3],
 			&"field_rule", 3,
 			{"field_rule": &"per_selected_rank_set", "ranks": item[2],
 			"numerator": 1, "denominator": 10}
@@ -188,30 +188,30 @@ static func sabotage_designs() -> Array[AbilityDefinition]:
 		),
 		_sabotage_definition(
 			&"suit_scramble", "Suit Scramble",
-			"Randomize the suit of 1 random non-Joker half in the target's hand. Its current suit can be rolled again.",
+			"Randomize the suit of 1 random half in the target's hand. Its current suit can be rolled again.",
 			&"sabotage_cards", {"operation": &"randomize_suit", "half_count": 1}
 		),
 		_sabotage_definition(
 			&"rank_scramble", "Rank Scramble",
-			"Randomize the rank of 1 random non-Joker half in the target's hand from 1–10. Its current rank can be rolled again.",
+			"Randomize the rank of 1 random half in the target's hand from 1–10. Its current rank can be rolled again.",
 			&"sabotage_cards", {"operation": &"randomize_rank", "half_count": 1,
 			"ranks": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]}
 		),
 		_sabotage_definition(
 			&"context_scramble", "Context Scramble",
-			"Randomize the context of 1 random non-Joker half in the target's hand. Its current context can be rolled again.",
+			"Randomize the context of 1 random half in the target's hand. Its current context can be rolled again.",
 			&"sabotage_cards", {"operation": &"randomize_context", "half_count": 1,
 			"contexts": [GameTypes.Context.RISE, GameTypes.Context.FLOURISH, GameTypes.Context.FALL]}
 		),
 		_sabotage_definition(
 			&"rank_nudge", "Rank Nudge",
-			"Move the rank of 1 random non-Joker half up or down by 1 at random. Rank movement wraps between 1 and 10.",
+			"Move the rank of 1 random half up or down by 1 at random. Rank movement wraps between 1 and 10.",
 			&"sabotage_cards", {"operation": &"nudge_rank", "amount": 1,
 			"wrap_min": 1, "wrap_max": 10}
 		),
 		_sabotage_definition(
 			&"context_nudge", "Context Nudge",
-			"Move the context of 1 random non-Joker half one step with or against the current context-clock direction, chosen at random.",
+			"Move the context of 1 random half one step with or against the current context-clock direction, chosen at random.",
 			&"sabotage_cards", {"operation": &"nudge_context", "amount": 1,
 			"direction_mode": &"random_relative"}
 		),
@@ -229,7 +229,7 @@ static func sabotage_designs() -> Array[AbilityDefinition]:
 		),
 		_sabotage_definition(
 			&"rank_blackout", "Rank Blackout",
-			"Reroll every rank in the target opponent's hand from 1 to 10, including assigned Joker ranks. A rank can repeat.",
+			"Reroll every rank in the target opponent's hand from 1 to 10. A rank can repeat.",
 			&"sabotage_cards", {"operation": &"randomize_all_ranks"}
 		),
 		_sabotage_definition(
@@ -403,7 +403,7 @@ static func _fixed_context_definition(
 	return _definition(
 		id,
 		display_name,
-		"Select 1 full card. Change both halves to %s. Joker halves are unchanged." % GameTypes.context_name(context),
+		"Select 1 full card. Change both halves to %s." % GameTypes.context_name(context),
 		&"set_context",
 		{"context": context},
 		[_fixed_full_card_step()]
@@ -452,7 +452,7 @@ static func _fixed_full_card_step() -> Dictionary:
 static func _suit_half_step(prompt: String) -> Dictionary:
 	return {
 		"key": "halves", "kind": "half_card", "min_count": 1, "max_count": 2,
-		"ordinary_only": true, "prompt": prompt,
+		"prompt": prompt,
 	}
 
 

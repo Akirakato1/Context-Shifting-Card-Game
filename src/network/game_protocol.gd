@@ -3,6 +3,9 @@ extends RefCounted
 
 const VERSION := 1
 const MAX_ENVELOPE_BYTES := 256 * 1024
+const MAX_TOMATO_BYTES := 1024
+const MAX_PIANO_BYTES := 1024
+const GameTypes = preload("res://src/core/common/game_types.gd")
 const MAX_SAFE_JSON_INTEGER := 9007199254740991.0
 const KINDS: Array[String] = [
 	"command",
@@ -65,6 +68,17 @@ static func decode(bytes: PackedByteArray) -> ProtocolResult:
 	if not validation_error.is_empty():
 		return ProtocolResult.new(false, validation_error)
 	return ProtocolResult.new(true, &"", normalized)
+
+
+static func valid_piano_note(payload: Dictionary, has_source := false) -> bool:
+	var note: Variant = payload.get("note")
+	var player_id: Variant = payload.get("player_id")
+	return (
+		payload.size() == (3 if has_source else 2)
+		and note is int and note >= GameTypes.PIANO_NOTE_MIN and note <= GameTypes.PIANO_NOTE_MAX
+		and payload.get("pressed") is bool
+		and (not has_source or (player_id is String and not player_id.is_empty()))
+	)
 
 
 static func _validate_envelope(envelope: Dictionary) -> StringName:

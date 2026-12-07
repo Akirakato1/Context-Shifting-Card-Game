@@ -13,7 +13,8 @@ const CONTEXT_DRAW_CAP := 5
 static func build_opening_hand(
 	piles: Dictionary,
 	rng: RandomSource,
-	card_id_provider: Callable = Callable()
+	card_id_provider: Callable = Callable(),
+	active_context: int = GameTypes.Context.RISE
 ) -> Array[FullCardState]:
 	if not _has_all_piles(piles):
 		return []
@@ -30,6 +31,8 @@ static func build_opening_hand(
 		cards.append(_pair(by_context[GameTypes.Context.RISE][index], by_context[GameTypes.Context.FLOURISH][index], _card_id(card_id_provider, cards.size())))
 		cards.append(_pair(by_context[GameTypes.Context.RISE][index + 2], by_context[GameTypes.Context.FALL][index], _card_id(card_id_provider, cards.size())))
 		cards.append(_pair(by_context[GameTypes.Context.FLOURISH][index + 2], by_context[GameTypes.Context.FALL][index + 2], _card_id(card_id_provider, cards.size())))
+	for card in cards:
+		card.initialize_joker_contexts(active_context)
 	var shuffled_cards: Array[FullCardState] = []
 	shuffled_cards.assign(rng.shuffle(cards))
 	return shuffled_cards
@@ -39,7 +42,8 @@ static func draw_replenishment(
 	piles: Dictionary,
 	request: Dictionary,
 	rng: RandomSource,
-	card_id_provider: Callable = Callable()
+	card_id_provider: Callable = Callable(),
+	active_context: int = GameTypes.Context.RISE
 ) -> Array[FullCardState]:
 	if not _has_all_piles(piles) or not _validate_request_values(request).is_empty():
 		return []
@@ -60,10 +64,12 @@ static func draw_replenishment(
 	shuffled_halves.assign(rng.shuffle(halves))
 	var cards: Array[FullCardState] = []
 	for index in range(0, shuffled_halves.size(), 2):
-		cards.append(_pair(
+		var card := _pair(
 			shuffled_halves[index], shuffled_halves[index + 1],
 			_card_id(card_id_provider, cards.size())
-		))
+		)
+		card.initialize_joker_contexts(active_context)
+		cards.append(card)
 	return cards
 
 

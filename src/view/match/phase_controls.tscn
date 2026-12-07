@@ -39,6 +39,22 @@ theme_override_styles/panel = SubResource("Style_panel")
 script = ExtResource("1_script")
 score_font = SubResource("Font_scores")
 
+[node name="ScoreEffects" type="ScrollContainer" parent="."]
+visible = false
+layout_mode = 1
+anchor_right = 1.0
+offset_left = 10.0
+offset_top = -41.0
+offset_right = -10.0
+offset_bottom = -4.0
+mouse_filter = 1
+vertical_scroll_mode = 0
+
+[node name="Rows" type="HBoxContainer" parent="ScoreEffects"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 8
+
 [node name="Status" type="Label" parent="."]
 layout_mode = 2
 theme_override_colors/font_color = Color(1, 0.55, 0.48, 1)

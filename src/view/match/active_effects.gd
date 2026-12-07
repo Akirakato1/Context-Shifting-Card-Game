@@ -3,7 +3,7 @@ extends VBoxContainer
 signal details_requested(title: String, description: String)
 
 const GameTypes := preload("res://src/core/common/game_types.gd")
-const Rational := preload("res://src/core/common/rational.gd")
+const ScoringReference := preload("res://src/view/app/scoring_reference.gd")
 const CONTEXT_ICONS := [
 	preload("res://assets/artwork/context_emblems/context_emblem_rish.png"),
 	preload("res://assets/artwork/context_emblems/context_emblem_flourish.png"),
@@ -25,12 +25,9 @@ const NEGATIVE := Color("ffaaa9")
 const NEUTRAL := Color("dbeaf9")
 const DURATION_COLOR := Color("b8c6d6")
 const CONTEXT_COLORS := [Color("a0d8fb"), Color("bbeba8"), Color("ffc2a1")]
-const CONTEXT_HAND_LABELS := {
-	"single_context": "1 Context", "two_context": "2 Contexts", "three_context": "3 Contexts",
-}
 
 var _suit_icons: Array[AtlasTexture] = []
-var _displayed: Array[Dictionary] = []
+var _displayed := {}
 
 @onready var _rows: HFlowContainer = $FieldScroll/FieldRows
 
@@ -44,28 +41,43 @@ func _ready() -> void:
 		_suit_icons.append(icon)
 
 
-func render(model: Dictionary, font: Font) -> void:
+func render(model: Dictionary, font: Font, modifier_targets: Dictionary[ScrollContainer, String]) -> void:
 	var players := {}
 	for player: Dictionary in model.get("players", []):
 		var id := str(player.get("player_id", ""))
 		players[id] = str(player.get("name", id))
 	var catalog: Dictionary = model.get("ability_catalog", {})
-	var badges: Array[Dictionary] = []
+	var fields: Array[Dictionary] = []
 	for field: Dictionary in model.get("active_fields", []):
 		var id := str(field.get("ability_id", ""))
-		badges.append(_field_badge(field, catalog.get(id, {}), players, model))
+		fields.append(_field_badge(field, catalog.get(id, {}), players, model))
+	_render_badges(_rows, fields, font)
+	visible = not fields.is_empty()
+
+	var modifiers_by_player := {}
 	for modifier: Dictionary in model.get("active_score_modifiers", []):
+		var target := str(modifier.get("target_player_id", ""))
+		if target.is_empty():
+			continue
 		var id := str(modifier.get("source_definition_id", ""))
-		badges.append(_modifier_badge(modifier, catalog.get(id, {}), players, model))
-	if badges == _displayed:
+		if not modifiers_by_player.has(target):
+			modifiers_by_player[target] = []
+		modifiers_by_player[target].append(_modifier_badge(modifier, catalog.get(id, {}), players))
+	for strip: ScrollContainer in modifier_targets:
+		var badges: Array = modifiers_by_player.get(modifier_targets[strip], [])
+		_render_badges(strip.get_node("Rows"), badges, font)
+		strip.visible = not badges.is_empty()
+
+
+func _render_badges(rows: Container, badges: Array, font: Font) -> void:
+	if _displayed.get(rows, []) == badges:
 		return
-	_displayed = badges
-	for child in _rows.get_children():
-		_rows.remove_child(child)
+	_displayed[rows] = badges
+	for child in rows.get_children():
+		rows.remove_child(child)
 		child.queue_free()
-	for badge in badges:
-		_add_badge(badge, font)
-	visible = not badges.is_empty()
+	for badge: Dictionary in badges:
+		_add_badge(rows, badge, font)
 
 
 func _field_badge(
@@ -126,7 +138,7 @@ func _apply_field_symbols(badge: Dictionary, params: Dictionary) -> String:
 			var ranks: Array = params.get("ranks", [])
 			badge["color"] = _delta_color(sign_value)
 			badge["text"] = "%s / %s" % [sign_value, "·".join(ranks.map(func(rank): return str(rank)))]
-			return "%s Field per non-Joker scoring half with rank %s." % [
+			return "%s Field per scoring half with rank %s." % [
 				sign_value, "/".join(ranks.map(func(rank): return str(rank))),
 			]
 		"leading_context", "strict_context_majority":
@@ -140,35 +152,25 @@ func _apply_field_symbols(badge: Dictionary, params: Dictionary) -> String:
 	return str(badge["title"])
 
 
-func _modifier_badge(
-	modifier: Dictionary, definition: Dictionary, players: Dictionary, model: Dictionary
-) -> Dictionary:
+func _modifier_badge(modifier: Dictionary, definition: Dictionary, players: Dictionary) -> Dictionary:
 	var id := str(modifier.get("source_definition_id", ""))
 	var target_id := str(modifier.get("target_player_id", ""))
 	var target := str(players.get(target_id, target_id))
-	var short_target := "You" if target_id == str(model.get("private_player_id", "")) else target
-	var category := str(modifier.get("category_id", ""))
-	var category_label: String = CONTEXT_HAND_LABELS.get(category, category.capitalize())
+	var category_label := ScoringReference.modifier_category_name(str(modifier.get("category_id", "")))
 	var factors := {"card_hand": "Hand", "context_hand": "Context", "field": "Field"}
 	var factor: String = factors.get(str(modifier.get("factor_id", "")), "")
 	var delta := _signed_delta(modifier.get("delta", {}))
 	var rule := str(definition.get("rules_text", "%s %s if %s applies." % [delta, factor, category_label]))
 	return {
-		"text": "%s  %s · %s" % [delta, category_label, short_target],
+		"text": "%s %s" % [delta, category_label],
 		"title": str(definition.get("display_name", id.capitalize())),
-		"duration": "◷1", "color": _delta_color(delta),
+		"color": _delta_color(delta),
 		"description": "%s\nTarget: %s · This round" % [rule, target],
 	}
 
 
 func _signed_delta(parameters: Dictionary) -> String:
-	var delta := Rational.new(int(parameters.get("numerator", 0)), int(parameters.get("denominator", 1)))
-	var value := str(delta.numerator)
-	if delta.denominator > 1:
-		value = "%d/%d" % [delta.numerator, delta.denominator]
-		if 1000 % delta.denominator == 0:
-			value = ("%.3f" % (float(delta.numerator) / delta.denominator)).rstrip("0").rstrip(".")
-	return "+" + value if delta.numerator > 0 else value
+	return "0" if int(parameters.get("numerator", 0)) == 0 else ScoringReference.signed_decimal_text(parameters)
 
 
 func _delta_color(value: String) -> Color:
@@ -177,12 +179,13 @@ func _delta_color(value: String) -> Color:
 	return POSITIVE if value.begins_with("+") else NEUTRAL
 
 
-func _add_badge(badge: Dictionary, font: Font) -> void:
+func _add_badge(rows: Container, badge: Dictionary, font: Font) -> void:
 	var button := Button.new()
 	button.flat = true
 	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	button.tooltip_text = "%s\n%s" % [badge.title, badge.description]
-	_rows.add_child(button)
+	button.accessibility_name = badge.title
+	button.accessibility_description = badge.description
+	rows.add_child(button)
 	var row := HBoxContainer.new()
 	row.name = "Display"
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -206,7 +209,8 @@ func _add_badge(badge: Dictionary, font: Font) -> void:
 		row.add_child(icon)
 		if not bool(badge.get("icon_after", false)):
 			row.move_child(icon, effect.get_index())
-	_add_label(row, "Duration", badge.duration, DURATION_COLOR, font, 15)
+	if badge.has("duration"):
+		_add_label(row, "Duration", badge.duration, DURATION_COLOR, font, 15)
 	button.custom_minimum_size = Vector2(row.get_combined_minimum_size().x + 16.0, 27.0)
 	button.pressed.connect(func(): details_requested.emit(badge.title, badge.description))
 

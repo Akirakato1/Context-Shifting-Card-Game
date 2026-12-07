@@ -5,6 +5,8 @@ signal command_result_received(request_message_id: String, result: Dictionary)
 signal events_applied(events: Array, sequence: int)
 signal snapshot_applied(snapshot: Dictionary, sequence: int)
 signal spectator_views_received(views: Dictionary)
+signal tomato_thrown(payload: Dictionary)
+signal piano_note_changed(payload: Dictionary)
 signal session_failed(reason: String)
 signal connection_state_changed(state: Dictionary)
 signal leave_completed
@@ -66,6 +68,7 @@ var _bots: Dictionary = {}
 var _next_bot_id := 0
 var _bot_runner := BotMatchRunner.new()
 var _practice_hint := PracticeHandHint.new()
+var _zetty_hints: Dictionary[StringName, PracticeHandHint] = {}
 var _pending_view_update := {}
 
 
@@ -326,23 +329,30 @@ func _join_saved_seat(record: Dictionary) -> Error:
 	return error
 
 
-func request_match_leave() -> bool:
-	if _mode != "client" or _role != "active":
-		return false
+func request_room_leave() -> bool:
 	if _leave_deadline_msec >= 0:
 		return true
+	if _mode == "host":
+		if _transport == null or _transport.close_room() != OK:
+			return false
+		_leave_deadline_msec = _now_msec() + LEAVE_ACK_TIMEOUT_MSEC
+		return true
+	if _mode != "client":
+		return false
 	_reconnect_store.clear()
 	if _client_session == null or _failed:
 		return false
 	var snapshot: Dictionary = _client_session.latest_snapshot
-	if (
-		not snapshot.get("match_started", false) or snapshot.get("match_complete", false)
-		or not snapshot.has("private_player_id")
-	):
+	if snapshot.is_empty():
 		return false
+	var forfeiting: bool = (
+		snapshot.get("match_started", false) and not snapshot.get("match_complete", false)
+		and snapshot.has("private_player_id")
+	)
+	var kind := CommandKinds.FORFEIT if forfeiting else CommandKinds.LEAVE_ROOM
 	_leave_deadline_msec = _now_msec() + LEAVE_ACK_TIMEOUT_MSEC
 	var result: Error = _client_session.submit_command(LEAVE_MESSAGE_ID, {
-		"command_id": "runtime-leave-command", "kind": "forfeit", "payload": {},
+		"command_id": "runtime-leave-command", "kind": str(kind), "payload": {},
 	})
 	if result != OK:
 		_finish_requested_leave()
@@ -353,7 +363,8 @@ func _finish_requested_leave() -> void:
 	if _leave_deadline_msec < 0:
 		return
 	_leave_deadline_msec = -1
-	_reconnect_store.clear()
+	if _mode == "client":
+		_reconnect_store.clear()
 	# Let the active receive/poll callback finish before the app closes the transport.
 	leave_completed.emit.call_deferred()
 
@@ -366,7 +377,9 @@ func submit_command(message_id: String, command: Dictionary) -> Error:
 			_client_session.submit_command(message_id, command)
 			if _client_session != null else ERR_UNCONFIGURED
 		)
-	if _controller == null:
+	if _controller == null and (
+		_mode != "host" or _room_code.is_empty() or command.get("kind") != str(CommandKinds.SET_AVATAR)
+	):
 		return ERR_UNCONFIGURED
 	if (
 		message_id.is_empty() or typeof(command.get("command_id", null)) != TYPE_STRING
@@ -378,7 +391,12 @@ func submit_command(message_id: String, command: Dictionary) -> Error:
 		StringName(command.command_id), _local_player_id,
 		StringName(command.kind), command.payload
 	)
+	if _controller == null:
+		# The host can select a portrait before any guests have joined.
+		_create_host_authority()
 	var result = _controller.submit(game_command, _now_msec())
+	if result.accepted and game_command.kind == CommandKinds.SET_AVATAR:
+		_local_avatar_id = _controller.state.players[_local_player_id].avatar_id
 	command_result_received.emit(message_id, {
 		"accepted": result.accepted,
 		"error_code": str(result.error_code),
@@ -511,6 +529,24 @@ func update_match_view(view: Dictionary) -> void:
 		_pending_view_update = view.duplicate(true)
 
 
+func send_tomato(payload: Dictionary) -> void:
+	if _closed or _role != "active":
+		return
+	if _mode == "host" and _host_session != null:
+		_host_session.throw_tomato(_local_player_id, payload)
+	elif _mode == "client" and _client_session != null and not _reconnect_pending:
+		_client_session.send_tomato(payload)
+
+
+func send_piano_note(payload: Dictionary) -> void:
+	if _closed or _role != "active":
+		return
+	if _mode == "host" and _host_session != null:
+		_host_session.set_piano_note(_local_player_id, payload)
+	elif _mode == "client" and _client_session != null and not _reconnect_pending:
+		_client_session.send_piano_note(payload)
+
+
 func poll() -> void:
 	if _closed:
 		return
@@ -529,6 +565,8 @@ func poll() -> void:
 			_publish_authority(events)
 	elif _mode == "host" and _host_session != null:
 		_host_session.poll()
+		if not _closed and _refresh_zetty_hints():
+			_publish_authority([])
 	elif _mode == "client" and _client_session != null:
 		_client_session.poll()
 		if _client_session != null and not _pending_view_update.is_empty() and not _reconnect_pending:
@@ -545,6 +583,9 @@ func close() -> void:
 	_pending_view_update.clear()
 	_bot_runner.close()
 	_practice_hint.close()
+	for hint: PracticeHandHint in _zetty_hints.values():
+		hint.close()
+	_zetty_hints.clear()
 	if _host_session != null:
 		_host_session.close()
 	if _client_session != null:
@@ -658,6 +699,8 @@ func _on_peer_connected(peer_id: String) -> void:
 			if _role == "spectator":
 				spectator_views_received.emit(views)
 		)
+		_client_session.tomato_thrown.connect(tomato_thrown.emit)
+		_client_session.piano_note_changed.connect(piano_note_changed.emit)
 		_client_session.session_failed.connect(_fail)
 		if _reconnect_pending:
 			NetworkDiagnostics.log_event("client", "reconnect_data_channel_open")
@@ -708,6 +751,7 @@ func _create_host_authority(first_peer_id: String = "") -> void:
 	if not first_peer_id.is_empty():
 		ids.append(StringName(first_peer_id))
 	_create_authority(ids)
+	_controller.hosted_zetty_allowed = _hosted_zetty_allowed
 	_host_session = HostNetworkSession.new(
 		_controller, _transport, MATCH_ID, HOST_PLAYER_ID, _now,
 		HostNetworkSession.DEFAULT_HEARTBEAT_INTERVAL_MSEC,
@@ -715,6 +759,8 @@ func _create_host_authority(first_peer_id: String = "") -> void:
 		Callable(), Callable(self, "_decorate_network_snapshot")
 	)
 	_host_session.authoritative_state_changed.connect(_on_authoritative_state_changed)
+	_host_session.tomato_thrown.connect(tomato_thrown.emit)
+	_host_session.piano_note_changed.connect(piano_note_changed.emit)
 	if not first_peer_id.is_empty():
 		var registration: Error = _host_session.register_peer(
 			first_peer_id, StringName(first_peer_id), GameTypes.RecipientRole.ACTIVE_PLAYER
@@ -766,6 +812,8 @@ func _emit_host_snapshot() -> void:
 
 func _on_client_snapshot(snapshot: Dictionary, sequence: int) -> void:
 	var rendered := snapshot.duplicate(true)
+	if not rendered.has("scoring_catalog") and rendered.get("lobby_settings") is Dictionary:
+		rendered["scoring_catalog"] = ScoringReference.catalog_from_config(rendered.lobby_settings)
 	if not rendered.has("connection_state"):
 		rendered["connection_state"] = {"status": "connected", "reason": ""}
 	if not _sent_avatar and not _reconnect_pending and not _local_avatar_id.is_empty():
@@ -783,13 +831,83 @@ func _decorate_network_snapshot(
 	recipient_id: StringName,
 	recipient_role: int
 ) -> Dictionary:
-	return _decorate_snapshot(snapshot, recipient_id, recipient_role)
+	# The client builds the display catalogue from the transmitted scoring definitions.
+	return _decorate_snapshot(snapshot, recipient_id, recipient_role, false)
+
+
+func _hosted_zetty_allowed(player_id: StringName) -> bool:
+	if _is_practice or _bots.has(player_id):
+		return false
+	var state: MatchState = _controller.state
+	if state.players[player_id].zetty_enabled:
+		return true
+	for other_id: StringName in state.seat_order:
+		var other: PlayerState = state.players[other_id]
+		if (
+			other_id != player_id and other.active and other.connected and not other.pending
+			and not _bots.has(other_id)
+		):
+			return true
+	return false
+
+
+func _refresh_zetty_hints() -> bool:
+	var state: MatchState = _controller.state
+	var changed := false
+	for player_id: StringName in _zetty_hints.keys():
+		var player: PlayerState = state.players.get(player_id)
+		var hint := _zetty_hints[player_id]
+		if player == null or not player.zetty_enabled or not player.active:
+			hint.close()
+			_zetty_hints.erase(player_id)
+		else:
+			changed = hint.refresh(state, player_id) or changed
+	return changed
+
+
+func _decorate_zetty(snapshot: Dictionary, recipient_id: StringName, recipient_role: int) -> void:
+	if _controller == null or recipient_role != GameTypes.RecipientRole.ACTIVE_PLAYER:
+		return
+	snapshot["can_toggle_zetty"] = _controller.can_toggle_zetty(recipient_id)
+	var player: PlayerState = _controller.state.players.get(recipient_id)
+	if player == null or not player.zetty_enabled or not player.active or player.pending:
+		return
+	snapshot["local_zetty_enabled"] = true
+	if not _zetty_hints.has(recipient_id):
+		_zetty_hints[recipient_id] = PracticeHandHint.new()
+	var hint := _zetty_hints[recipient_id]
+	hint.refresh(_controller.state, recipient_id)
+	if not hint.view.is_empty():
+		snapshot["private_zetty_hint"] = hint.view.duplicate(true)
+
+
+func _decorate_last_place_hint(snapshot: Dictionary, recipient_id: StringName) -> void:
+	if (
+		_mode != "host" or _is_practice or _bots.has(recipient_id)
+		or str(recipient_id) != snapshot.get("private_player_id", "")
+		or int(snapshot.get("phase", -1)) != GameTypes.Phase.COMPLETE
+		or snapshot.get("end_reason", "") != "victory_target"
+		or str(recipient_id) == snapshot.get("winner_id", "")
+	):
+		return
+	var state: MatchState = _controller.state
+	var player: PlayerState = state.players[recipient_id]
+	var round_race := state.config.victory_mode == GameTypes.VictoryMode.ROUND_WIN_RACE
+	var score := player.round_wins if round_race else player.match_score
+	var score_key := "round_wins" if round_race else "match_score"
+	for standing: Dictionary in snapshot.players:
+		if bool(standing.get("spectator", false)) or bool(standing.get("pending", false)):
+			continue
+		if int(standing.get(score_key, 0)) < score:
+			return
+	snapshot["show_last_place_zetty_hint"] = true
 
 
 func _decorate_snapshot(
 	snapshot: Dictionary,
 	recipient_id: StringName,
-	recipient_role: int
+	recipient_role: int,
+	include_scoring_catalog := true
 ) -> Dictionary:
 	var settings: Dictionary = snapshot.get("lobby_settings", {})
 	if settings.is_empty() and _controller != null:
@@ -844,7 +962,8 @@ func _decorate_snapshot(
 	# Preserve the actual definition metadata when a match supplies custom definitions.
 	catalog.merge(active_catalog, true)
 	snapshot["ability_catalog"] = catalog
-	snapshot["scoring_catalog"] = ScoringReference.catalog_from_config(settings)
+	if include_scoring_catalog:
+		snapshot["scoring_catalog"] = ScoringReference.catalog_from_config(settings)
 	snapshot["settings"]["ability_deck_recipe"] = recipe
 	# The catalogue and recipe carry the public deck composition in one entry per design.
 	settings.erase("ability_definitions")
@@ -853,6 +972,8 @@ func _decorate_snapshot(
 	snapshot["required_half_count"] = maxi(
 		0, 6 - snapshot.get("private_hand", []).size()
 	) * 2
+	_decorate_zetty(snapshot, recipient_id, recipient_role)
+	_decorate_last_place_hint(snapshot, recipient_id)
 	snapshot["connection_state"] = {"status": "connected", "reason": ""}
 	return snapshot
 
@@ -879,6 +1000,7 @@ func _emit_lobby_snapshot() -> void:
 	var spectator_count := players.filter(func(player): return player.spectator).size()
 	snapshot_applied.emit({
 		"screen_id": "lobby", "room_code": _room_code, "is_host": true,
+		"private_player_id": str(HOST_PLAYER_ID),
 		"can_add_bot": true,
 		"match_started": false, "players": players,
 		"active_player_count": active_count, "spectator_count": spectator_count,
@@ -901,7 +1023,7 @@ func _on_peer_disconnected(peer_id: String, reason: String) -> void:
 
 func _on_transport_failed(reason: String) -> void:
 	NetworkDiagnostics.log_event(_mode, "transport_failed", reason)
-	if reason == "signaling_closed" and not _room_code.is_empty():
+	if reason == "signaling_closed" and not _room_code.is_empty() and _leave_deadline_msec < 0:
 		if _mode == "host" and _transport.has_method("reconnect_signaling"):
 			var reconnect_error: Error = _transport.reconnect_signaling()
 			if reconnect_error == OK:
@@ -913,10 +1035,18 @@ func _on_transport_failed(reason: String) -> void:
 
 
 func _fail(reason: String) -> void:
-	if _closed or _failed:
+	if _closed:
 		return
 	if _leave_deadline_msec >= 0:
 		_finish_requested_leave()
+		return
+	if reason == "host_closed" and _mode == "client":
+		# Room closure is final even if the peer connection already dropped.
+		_failed = true
+		_reconnect_store.clear()
+		session_failed.emit.call_deferred(reason)
+		return
+	if _failed:
 		return
 	var reported_reason := reason
 	if (

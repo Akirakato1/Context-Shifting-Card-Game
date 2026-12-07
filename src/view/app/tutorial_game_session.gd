@@ -23,9 +23,12 @@ func start() -> void:
 	super.start()
 
 
-func advance_lesson() -> void:
+func advance_lesson(opened_rules := false) -> void:
 	var lesson := _current_lesson()
-	if lesson.is_empty() or lesson.has("command") or lesson.has("flip_card") or not _at_lesson(lesson):
+	if (
+		lesson.is_empty() or lesson.has("command") or lesson.has("flip_card") or not _at_lesson(lesson)
+		or bool(lesson.get("open_help", false)) != opened_rules
+	):
 		return
 	_step += 1
 	_publish()
@@ -106,24 +109,30 @@ func _matches_hand(player: PlayerState, lesson: Dictionary) -> bool:
 	for index in lesson.get("opening_cards", []):
 		if not staged.any(func(pick: Dictionary): return pick.card_id == _opening_cards[index]):
 			return false
+	var straight_ranks: Array = lesson.get("straight_ranks", [])
+	var staged_ranks: Array[int] = []
 	for pick in staged:
 		var card_index := player.hand.find_custom(func(card: FullCard): return card.card_id == pick.card_id)
 		if card_index < 0:
 			return false
 		var card: FullCard = player.hand[card_index]
-		var half = card.half_at(pick.half_index)
-		if lesson.has("rank") and half.effective_rank() != lesson.rank:
+		if not _matches_hand_half(card, pick.half_index, lesson):
 			return false
-		if lesson.has("suit") and half.effective_suit() != lesson.suit:
-			return false
-		if lesson.has("bottom_context"):
-			var bottom = card.half_at(1 - pick.half_index)
-			if bottom.is_joker():
-				if bottom.joker_context != lesson.joker_context or bottom.joker_suit != MOUNTAIN:
-					return false
-			elif bottom.effective_context() != lesson.bottom_context:
-				return false
-	return true
+		if not straight_ranks.is_empty():
+			staged_ranks.append(card.half_at(pick.half_index).effective_rank())
+	staged_ranks.sort()
+	return staged_ranks == straight_ranks
+
+
+func _matches_hand_half(card: FullCard, index: int, lesson: Dictionary, check_joker := true) -> bool:
+	var half := card.half_at(index)
+	if lesson.has("rank") and half.effective_rank() != lesson.rank:
+		return false
+	if not lesson.has("straight_ranks"):
+		return true
+	if half.is_joker():
+		return not check_joker or half.effective_rank() == lesson.joker_rank
+	return half.effective_rank() in lesson.straight_ranks and half.effective_rank() != lesson.joker_rank
 
 
 func _current_lesson() -> Dictionary:
@@ -145,11 +154,56 @@ func _append_local_snapshot_data(snapshot: Dictionary) -> void:
 		"step": _step + 1,
 		"total": Lesson.STEPS.size(),
 		"title": lesson.title if active else "Finishing the phase",
-		"body": lesson.body if active else "Mika acts automatically. The next lesson appears when this phase closes.",
-		"show_next": active and not lesson.has("command") and not lesson.has("flip_card"),
+		"body": lesson.body if active else "Waiting for Mika to finish the phase.",
+		"show_next": active and not lesson.has("command") and not lesson.has("flip_card") and not lesson.get("open_help", false),
 	}
-	if active and lesson.has("flip_card"):
+	if not active:
+		return
+	snapshot.tutorial["spotlight"] = lesson.get("spotlight", &"")
+	snapshot.tutorial["command"] = lesson.get("command", &"")
+	if lesson.get("open_help", false):
+		snapshot.tutorial["open_help"] = true
+	if lesson.has("flip_card"):
 		snapshot.tutorial["flip_card_id"] = str(_opening_cards[lesson.flip_card])
+	if lesson.has("draw"):
+		snapshot.tutorial["draw"] = lesson.draw
+	if lesson.has("ability"):
+		var player: PlayerState = _controller.state.players[HOST]
+		for card in player.ability_hand:
+			if card.definition.id != lesson.ability:
+				continue
+			snapshot.tutorial["ability"] = {
+				"copy_id": card.copy_id, "name": card.definition.display_name,
+				"player_id": lesson.get("target", &""),
+				"card_id": _opening_cards[lesson.card] if lesson.has("card") else &"",
+				"suit": lesson.get("suit", -1),
+			}
+			break
+	if lesson.has("hand_size"):
+		snapshot.tutorial["hand_size"] = lesson.hand_size
+		snapshot.tutorial["hand_targets"] = _tutorial_hand_targets(lesson)
+
+
+func _tutorial_hand_targets(lesson: Dictionary) -> Dictionary:
+	var state := _controller.state
+	var player: PlayerState = state.players[HOST]
+	var contexts := FieldEffectResolver.active_contexts(state.active_context, state.ability_deck.active_fields())
+	var required: Array = lesson.opening_cards.map(func(index: int): return _opening_cards[index])
+	var targets := {}
+	for card in player.hand:
+		if card.card_id in player.submission_locked_card_ids:
+			continue
+		for index in card.eligible_half_indexes_for_contexts(contexts):
+			if not _matches_hand_half(card, index, lesson, false):
+				continue
+			var target := {"half_index": index, "required": card.card_id in required}
+			if lesson.has("joker_rank") and card.half_at(index).is_joker():
+				target["joker"] = {"half_index": index, "context": state.active_context, "rank": lesson.joker_rank}
+			# The cockpit may present either eligible orientation. Prefer its current top at selection time.
+			if not targets.has(card.card_id):
+				targets[card.card_id] = []
+			targets[card.card_id].append(target)
+	return targets
 
 
 func _create_starting_state(config: MatchConfig) -> State:
@@ -174,9 +228,9 @@ func _script_context_cards(state: State) -> void:
 		[[RISE, 8, MOUNTAIN], [FALL, 3, SEA]],
 		[[FLOURISH, 2, CLOUD], [RISE, 8, CLOUD]],
 		[[FLOURISH, 8, SEA], [FLOURISH, 6, CLOUD]],
-		[[FALL, 4, MOUNTAIN], [RISE, 0, -1]],
+		[[FALL, 10, CLOUD], [RISE, 4, MOUNTAIN]],
 		[[FALL, 7, CLOUD], [RISE, 2, SEA]],
-		[[FLOURISH, 9, MOUNTAIN], [FALL, 10, CLOUD]],
+		[[FALL, 8, CLOUD], [RISE, 4, SEA]],
 	]:
 		var card := _deal_card(state, pools, faces)
 		player.hand.append(card)
@@ -199,7 +253,7 @@ func _script_context_cards(state: State) -> void:
 		],
 		FALL: [
 			[FALL, 2, MOUNTAIN], [FALL, 5, MOUNTAIN],
-			[FALL, 6, MOUNTAIN], [FALL, 8, MOUNTAIN], [FALL, 10, MOUNTAIN],
+			[FALL, 6, MOUNTAIN], [FALL, 4, MOUNTAIN], [FALL, 0, -1],
 		],
 	}
 	for context in upcoming:
@@ -235,7 +289,7 @@ func _script_ability_cards(state: State) -> void:
 		&"rank_nudge", &"low_roll",
 		&"momentary_lock", &"against_the_cycle", &"suit_exchange",
 		&"against_the_cycle", &"suit_exchange", &"high_roll",
-		&"suit_imprint", &"ride_the_cycle", &"flush_buff",
+		&"suit_imprint", &"ride_the_cycle", &"two_context_buff",
 	]:
 		var index := deck.find_custom(func(card: AbilityCard): return card.definition.id == id)
 		assert(index >= 0, "Missing tutorial ability %s" % id)

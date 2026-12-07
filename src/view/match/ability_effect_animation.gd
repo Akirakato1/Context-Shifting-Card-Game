@@ -4,6 +4,7 @@ const Card := preload("res://src/view/match/card_widget.tscn")
 const Events := preload("res://src/core/events/event_kinds.gd")
 const Types := preload("res://src/core/common/game_types.gd")
 const GameIcons := preload("res://src/view/common/game_icons.gd")
+const ScoringReference := preload("res://src/view/app/scoring_reference.gd")
 const ContextArt := [
 	preload("res://assets/artwork/context_emblems/context_emblem_rish.png"),
 	preload("res://assets/artwork/context_emblems/context_emblem_flourish.png"),
@@ -17,6 +18,8 @@ const SuitArt := [
 const CONTEXT_COLORS := [Color("9edaff"), Color("bcf39c"), Color("ffb29a")]
 const SABOTAGE_COLOR := Color("ff9a87")
 const SABOTAGE_REVIEW_SECONDS := 1.6
+const MODIFIER_NOTICE_SECONDS := 1.65
+const INCOMING_MODIFIER_NOTICE_SECONDS := 2.55
 const CARD_SIZE := Vector2(128, 136)
 
 var _board := Rect2()
@@ -47,7 +50,8 @@ func _ready() -> void:
 	_glow.fill_to = Vector2(1.0, 0.5)
 	var font := SystemFont.new()
 	font.font_names = PackedStringArray(["Arial", "Liberation Sans", "DejaVu Sans"])
-	_subtitle = GameIcons.label(font, 21, Color.WHITE, false)
+	var subtitle_font: Font = ThemeDB.get_fallback_font() if OS.has_feature("web") else font
+	_subtitle = GameIcons.label(subtitle_font, 21, Color.WHITE, false)
 	for label in [_title, _subtitle]:
 		label.mouse_filter = MOUSE_FILTER_IGNORE
 		label.add_theme_color_override("font_outline_color", Color("101724"))
@@ -68,6 +72,7 @@ func set_regions(board: Rect2, seats: Dictionary) -> void:
 
 func present(events: Array, model: Dictionary) -> void:
 	var local_id := str(model.get("private_player_id", ""))
+	var viewer_id := "" if bool(model.get("watching", false)) else local_id
 	var catalog: Dictionary = model.get("ability_catalog", {})
 	var names := {}
 	for player: Dictionary in model.get("players", []):
@@ -88,16 +93,7 @@ func present(events: Array, model: Dictionary) -> void:
 			Events.FIELD_PLAYED:
 				cue = _field_cue(definition, name, source_name)
 			Events.FACTOR_MODIFIER_APPLIED:
-				var delta := float(payload.get("numerator", 0)) / maxf(1.0, float(payload.get("denominator", 1)))
-				var kind := "buff" if delta > 0.0 else "nerf"
-				var detail := ""
-				if local_id in [source, target] and not local_id.is_empty():
-					detail = "%s  ·  %s %s" % [name, str(payload.get("category_id", "")).capitalize(),
-						"%+.3f" % delta]
-					detail = detail.rstrip("0").rstrip(".")
-				cue = {"kind": kind, "title": "Buff applied" if delta > 0.0 else "Nerf applied",
-					"detail": detail, "target": target,
-					"color": Color("adf3bb") if delta > 0.0 else Color("ffb1a8")}
+				cue = _modifier_cue(payload, name, source_name, target_name, viewer_id)
 			Events.SABOTAGE_RESOLVED:
 				cue = _sabotage_cue(payload, definition, name, source_name, target_name, local_id)
 			Events.MANIPULATION_RESOLVED:
@@ -111,6 +107,26 @@ func present(events: Array, model: Dictionary) -> void:
 			_pending.append(cue)
 	if _cue.is_empty() and not _pending.is_empty():
 		_start_next()
+
+
+func _modifier_cue(payload: Dictionary, name: String, source_name: String, target_name: String, viewer_id: String) -> Dictionary:
+	var source := str(payload.get("source_player_id", ""))
+	var target := str(payload.get("target_player_id", ""))
+	var caster_is_you := not viewer_id.is_empty() and source == viewer_id
+	var target_is_you := not viewer_id.is_empty() and target == viewer_id
+	var caster := "You" if caster_is_you else source_name
+	var recipient := target_name
+	if target_is_you:
+		recipient = "yourself" if caster_is_you else "You"
+	var category := ScoringReference.modifier_category_name(str(payload.get("category_id", "")))
+	var delta := ScoringReference.signed_decimal_text(payload)
+	var is_buff := int(payload.get("numerator", 0)) > 0
+	return {
+		"kind": "buff" if is_buff else "nerf", "title": name, "source": source, "target": target,
+		"detail": "%s → %s  ·  %s %s" % [caster, recipient, category, delta],
+		"color": Color("adf3bb") if is_buff else Color("ffb1a8"),
+		"duration": INCOMING_MODIFIER_NOTICE_SECONDS if target_is_you and not caster_is_you else MODIFIER_NOTICE_SECONDS,
+	}
 
 
 func _field_cue(definition: Dictionary, name: String, caster: String) -> Dictionary:
@@ -194,8 +210,12 @@ func _start_next() -> void:
 	_showing_after = false
 	_title.text = _cue.title
 	_title.add_theme_color_override("font_color", _cue.color)
-	_title.add_theme_font_size_override("font_size", 24 if _cue.kind in ["buff", "nerf"] else 31)
-	GameIcons.write(_subtitle, _cue.detail)
+	if _cue.kind in ["buff", "nerf"]:
+		_subtitle.clear()
+		_subtitle.add_text(_cue.detail)
+		_subtitle.accessibility_name = _cue.detail
+	else:
+		GameIcons.write(_subtitle, _cue.detail)
 	_title.show()
 	_subtitle.visible = not str(_cue.detail).is_empty()
 	var changes: Array = _cue.get("changes", [])
@@ -208,9 +228,7 @@ func _start_next() -> void:
 		_render_card(card, change, false)
 		_cards.append(card)
 	_animate(0.0)
-	var duration := 2.4 if not changes.is_empty() else 1.65
-	if _cue.kind in ["buff", "nerf"]:
-		duration = 1.35
+	var duration := float(_cue.get("duration", 2.4 if not changes.is_empty() else 1.65))
 	_timeline = create_tween()
 	if not changes.is_empty() and bool(_cue.get("hold_for_review", false)):
 		# Pause after the changed faces are visible and the card motion has finished.
@@ -228,11 +246,9 @@ func _animate(progress: float) -> void:
 	var kind: String = _cue.kind
 	var board_center := _board.get_center()
 	var caption_height := 0.27 if not _cards.is_empty() else 0.51
-	var caption := Vector2(board_center.x, _board.position.y + _board.size.y * caption_height)
 	if kind in ["buff", "nerf"]:
-		var target := _seat(str(_cue.get("target", "")))
-		var sign_y := -1 if kind == "buff" else 1
-		caption = Vector2(target.get_center().x, target.position.y - 46.0 + sign_y * 20.0 * progress)
+		caption_height = 0.22
+	var caption := Vector2(board_center.x, _board.position.y + _board.size.y * caption_height)
 	_place_caption(_title, caption, opacity)
 	_place_caption(_subtitle, caption + Vector2(0.0, 36.0), opacity)
 	if not _cards.is_empty():
@@ -291,11 +307,7 @@ func _draw() -> void:
 	var energy := sin(_progress * PI) * opacity
 	match str(_cue.kind):
 		"field": _draw_field(tint, opacity, energy)
-		"buff", "nerf":
-			var bounds := _seat(str(_cue.target))
-			var sign_y := -1 if _cue.kind == "buff" else 1
-			var drift := Vector2(0.0, sign_y * 42.0 * _progress)
-			_aura(bounds.grow(26.0), tint, energy * 0.5, drift)
+		"buff", "nerf": _draw_modifier(tint, opacity)
 		"sabotage":
 			var start := _seat(str(_cue.source)).get_center()
 			var target := _seat(str(_cue.target))
@@ -311,6 +323,25 @@ func _draw() -> void:
 		var bounds := Rect2(_board.get_center().x - 500.0,
 			_board.position.y + _board.size.y * 0.2, 1000.0, 235.0)
 		_aura(bounds, tint, energy * 0.6)
+
+
+func _draw_modifier(tint: Color, opacity: float) -> void:
+	var target := _seat(str(_cue.target))
+	if _cue.source != _cue.target and _seats.has(_cue.source) and _seats.has(_cue.target):
+		var source := _seat(str(_cue.source))
+		var cast := 1.0 - smoothstep(0.08, 0.26, _progress)
+		_aura(source.grow(16.0), tint, opacity * cast * 0.60)
+		var travel := smoothstep(0.06, 0.34, _progress)
+		var start := source.get_center()
+		var end := target.get_center()
+		var head := start.lerp(end, travel)
+		var tail := start.lerp(end, maxf(0.0, travel - 0.17))
+		var trail := opacity * (1.0 - smoothstep(0.30, 0.43, _progress))
+		draw_line(tail, head, Color(tint, trail), 4.0, true)
+		_aura(Rect2(head - Vector2(30, 30), Vector2(60, 60)), tint, trail * 0.65)
+	var impact := smoothstep(0.20, 0.40, _progress) * (1.0 - smoothstep(0.58, 0.87, _progress))
+	var drift := Vector2(0.0, -32.0 if _cue.kind == "buff" else 32.0) * _progress
+	_aura(target.grow(30.0), tint, opacity * impact * 0.76, drift)
 
 
 func _draw_field(tint: Color, opacity: float, energy: float) -> void:

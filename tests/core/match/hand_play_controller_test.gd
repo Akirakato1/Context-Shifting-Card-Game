@@ -15,6 +15,30 @@ const MatchController = preload("res://src/core/match/match_controller.gd")
 const SnapshotProjector = preload("res://src/core/match/snapshot_projector.gd")
 
 
+func test_main_two_leaves_time_for_every_reveal_when_players_ready_automatically() -> void:
+	for timed in [false, true]:
+		var state := _hand_play_state(62)
+		var controller := MatchController.new(state, null, Callable(), timed)
+		var human: PlayerState = state.players[&"one"]
+		var bot: PlayerState = state.players[&"two"]
+		while not human.ability_hand.is_empty():
+			state.ability_deck.discard(human.ability_hand.pop_back())
+		assert_false(bot.ability_hand.is_empty())
+		assert_true(controller.submit(_lock(&"lock-one", &"one"), 10).accepted)
+		assert_true(controller.submit(_lock(&"lock-two", &"two"), 10).accepted)
+		assert_eq(state.phase, GameTypes.Phase.MAIN_2)
+		assert_true(human.ready)
+		var review_until := 10 + state.seat_order.size() * GameTypes.MAIN_2_REVIEW_MSEC_PER_PLAYER
+		assert_eq(state.phase_deadline_msec, review_until if timed else -1)
+		var ready := GameCommand.new(&"ready-two", &"two", CommandKinds.SET_READY, {"ready": true})
+		assert_true(controller.submit(ready, 11, true).accepted)
+		assert_eq(state.phase, GameTypes.Phase.MAIN_2)
+		controller.tick(review_until - 1)
+		assert_eq(state.phase, GameTypes.Phase.MAIN_2)
+		controller.tick(review_until)
+		assert_ne(state.phase, GameTypes.Phase.MAIN_2)
+
+
 func test_timeout_locks_the_latest_private_draft_and_passes_an_empty_one() -> void:
 	var state := _hand_play_state(62)
 	var controller := MatchController.new(state)
@@ -223,6 +247,39 @@ func test_timeout_locks_valid_staging_cancels_incomplete_targeting_and_defaults_
 	assert_eq(state.players[&"two"].submitted_cards.size(), 0)
 	assert_true(state.players[&"two"].pending_manipulation.is_empty())
 	assert_eq(state.players[&"two"].ability_hand.size(), 3)
+
+
+func test_manipulation_unstages_only_the_card_whose_selected_half_becomes_inactive() -> void:
+	for timed in [false, true]:
+		var state := _hand_play_state(46)
+		state.active_context = GameTypes.Context.RISE
+		var player: PlayerState = state.players[&"one"]
+		var ordinary := player.hand.filter(func(card: FullCardState):
+			return not card.first.is_joker() and not card.second.is_joker()
+		)
+		var shifted: FullCardState = ordinary[0]
+		var kept: FullCardState = ordinary[1]
+		shifted.first.apply_overrides(GameTypes.Context.RISE, 8, GameTypes.Suit.MOUNTAIN)
+		shifted.second.apply_overrides(GameTypes.Context.FALL, 4, GameTypes.Suit.CLOUD)
+		kept.first.apply_overrides(GameTypes.Context.RISE, 7, GameTypes.Suit.SEA)
+		_set_manipulation(state, &"one", 0, &"ride_the_cycle")
+		var controller := MatchController.new(state, null, Callable(), timed)
+		var cards := [{"card_id": shifted.card_id, "half_index": 0}, {"card_id": kept.card_id, "half_index": 0}]
+		assert_true(controller.submit(_stage(&"stage", &"one", cards), 1).accepted)
+		if timed:
+			assert_true(controller.submit(GameCommand.new(&"draft", &"one", CommandKinds.UPDATE_HAND_DRAFT,
+				{"cards": cards, "round_number": state.round_number}), 2).accepted)
+		assert_true(controller.submit(_begin(&"begin", &"one", player.ability_hand[0].copy_id), 3).accepted)
+		assert_true(controller.submit(GameCommand.new(&"commit", &"one", CommandKinds.COMMIT_MANIPULATION,
+			{"choices": {"cards": [str(shifted.card_id)]}}), 4).accepted)
+		assert_eq(shifted.eligible_half_indexes(state.active_context), PackedInt32Array([1]))
+		assert_eq(player.staged_submission.map(func(selection): return selection.card_id), [kept.card_id])
+		if timed:
+			assert_eq(player.deadline_submission.map(func(selection): return selection.card_id), [kept.card_id])
+			controller.tick(state.phase_deadline_msec)
+		else:
+			assert_true(controller.submit(_lock(&"lock", &"one"), 5).accepted)
+		assert_eq(player.submitted_cards, [kept])
 
 
 func test_reveal_scores_all_submitted_cards_and_sanitizes_manipulation_history() -> void:

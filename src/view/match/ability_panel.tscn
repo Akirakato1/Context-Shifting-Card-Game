@@ -59,6 +59,7 @@ layout_mode = 2
 theme_override_colors/font_color = Color(0.76, 0.62, 1, 1)
 theme_override_font_sizes/font_size = 13
 horizontal_alignment = 1
+autowrap_mode = 3
 
 [node name="ConfirmKeep" type="Button" parent="Drawer/Layout"]
 visible = false
@@ -96,6 +97,6 @@ mouse_default_cursor_shape = 2
 toggle_mode = true
 icon = ExtResource("2_eye")
 icon_alignment = 1
-tooltip_text = "Show all ability descriptions"
+accessibility_name = "Show all ability descriptions"
 
 [connection signal="pressed" from="ToggleButton" to="." method="_on_toggle_pressed"]

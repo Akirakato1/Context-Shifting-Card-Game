@@ -43,7 +43,7 @@ func _ready() -> void:
 	_set_cycle_mix(0.0)
 	resized.connect(_layout_pointer)
 	_layout_pointer()
-	tooltip_text = "Context clock"
+	accessibility_name = "Context clock"
 
 
 func _add_layer(layer_name: String, texture: Texture2D, fill := true) -> TextureRect:
@@ -81,11 +81,19 @@ func render(context: int, direction: int, active_contexts: Array) -> void:
 		if not first_render:
 			transition_sound.emit(&"clock_reverse")
 	var lights := Vector3.ZERO
+	var additional_contexts := PackedStringArray()
 	for index in NAME_CENTERS.size():
 		if index == context:
 			lights[index] = PRIMARY_LIGHT
 		elif index in active_contexts:
 			lights[index] = 1.0
+			additional_contexts.append(GameTypes.context_name(index))
+	var next := GameTypes.context_name(posmod(context + direction, NAME_CENTERS.size()))
+	accessibility_description = "%s is current. The clock moves %s to %s." % [
+		GameTypes.context_name(context), "clockwise" if direction > 0 else "counterclockwise", next,
+	]
+	if not additional_contexts.is_empty():
+		accessibility_description += " Also active: %s." % ", ".join(additional_contexts)
 	if lights != _light_target:
 		_light_target = lights
 		if _light_tween != null:
@@ -130,19 +138,3 @@ func _set_cycle_mix(amount: float) -> void:
 func _set_backlight(amount: Vector3) -> void:
 	_light = amount
 	_names_material.set_shader_parameter("backlight", amount)
-
-
-func _get_tooltip(at_position: Vector2) -> String:
-	if _context < 0 or size.x <= 0.0:
-		return ""
-	var point := at_position / size
-	for index in NAME_CENTERS.size():
-		if point.distance_to(NAME_CENTERS[index]) < 0.17:
-			var context := GameTypes.context_name(index)
-			if index == _context:
-				return "%s · Current context" % context
-			if _light_target[index] > 0.0:
-				return "%s · Also active" % context
-			return context
-	var next := GameTypes.context_name(posmod(_context + _direction, NAME_CENTERS.size()))
-	return "%s · Next: %s" % ["Clockwise" if _direction > 0 else "Counterclockwise", next]

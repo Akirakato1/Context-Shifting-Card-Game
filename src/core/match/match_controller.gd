@@ -31,6 +31,7 @@ var _queued_disconnects: Array[Dictionary] = []
 var _reconnect_token_provider: Callable
 var _phase_deadlines_enabled: bool
 var end_transaction_probe: Callable
+var hosted_zetty_allowed: Callable
 
 
 func _init(
@@ -63,7 +64,7 @@ func begin_match(now_msec: int) -> Array[DomainEvent]:
 	return _record_events([_begin_main_one(clock_start)])
 
 
-func submit(command: GameCommand, now_msec: int) -> CommandResult:
+func submit(command: GameCommand, now_msec: int, automatic: bool = false) -> CommandResult:
 	if command != null and command.kind == CommandKinds.JOIN_ACTIVE:
 		return _record_result(_join_active(command))
 	if command != null and command.kind == CommandKinds.JOIN_SPECTATOR:
@@ -74,6 +75,8 @@ func submit(command: GameCommand, now_msec: int) -> CommandResult:
 		return _record_result(_submit_reconnect(command, now_msec))
 	if command != null and command.kind == CommandKinds.FORFEIT:
 		return _record_result(_forfeit_command(command, now_msec))
+	if command != null and command.kind == CommandKinds.LEAVE_ROOM:
+		return _record_result(_leave_room(command, now_msec))
 	if state.frozen:
 		return CommandResult.new(false, &"match_frozen")
 	var common_error := _validate_common(command)
@@ -81,6 +84,8 @@ func submit(command: GameCommand, now_msec: int) -> CommandResult:
 		return CommandResult.new(false, common_error)
 	if _accepted_command_ids[command.player_id].has(command.command_id):
 		return CommandResult.new(false, &"duplicate_command")
+	if command.kind == CommandKinds.TOGGLE_ZETTY:
+		return _record_result(_toggle_zetty(command, automatic))
 	if not _command_allowed_in_current_phase(command.kind):
 		return CommandResult.new(false, &"command_not_allowed_in_phase")
 	if state.phase_deadline_msec >= 0 and now_msec > state.phase_deadline_msec:
@@ -100,7 +105,7 @@ func submit(command: GameCommand, now_msec: int) -> CommandResult:
 	elif state.phase == GameTypes.Phase.HAND_PLAY:
 		result = _submit_hand_play(command, now_msec)
 	elif state.phase == GameTypes.Phase.MAIN_2:
-		result = _submit_main_two(command, now_msec)
+		result = _submit_main_two(command, now_msec, automatic)
 	elif state.phase == GameTypes.Phase.END:
 		result = _submit_end(command, now_msec)
 	else:
@@ -190,6 +195,83 @@ func _validate_lifecycle_command(command: GameCommand) -> StringName:
 	return &""
 
 
+func can_toggle_zetty(player_id: StringName) -> bool:
+	if (
+		not state.config.match_started or state.match_complete or state.frozen
+		or not hosted_zetty_allowed.is_valid()
+	):
+		return false
+	var player: PlayerState = state.players.get(player_id)
+	return (
+		player != null and player.active and player.connected and not player.pending
+		and bool(hosted_zetty_allowed.call(player_id))
+	)
+
+
+func prepare_tomato_throw(player_id: StringName, payload: Dictionary) -> Dictionary:
+	if not can_use_match_widget(player_id):
+		return {}
+	var target_id: Variant = payload.get("target_player_id")
+	var variant: Variant = payload.get("variant")
+	if not target_id is String or not variant is int or variant not in [0, 1]:
+		return {}
+	if not _is_unit_point(payload.get("board_uv")):
+		return {}
+	var is_hit: bool = not target_id.is_empty()
+	var has_flight := payload.has("flight_msec")
+	if payload.size() != (4 if is_hit else 3) + int(has_flight):
+		return {}
+	if has_flight:
+		var flight_msec: Variant = payload.flight_msec
+		if (
+			not flight_msec is int or flight_msec < GameTypes.TOMATO_FLIGHT_MIN_MSEC
+			or flight_msec > GameTypes.TOMATO_FLIGHT_MAX_MSEC
+		):
+			return {}
+	if is_hit and (
+		not _is_active_match_player(StringName(target_id))
+		or not _is_unit_point(payload.get("face_uv"))
+	):
+		return {}
+	var event := payload.duplicate(true)
+	event["source_player_id"] = str(player_id)
+	return event
+
+
+func can_use_match_widget(player_id: StringName) -> bool:
+	return state.config.match_started and not state.match_complete and not state.frozen and _is_active_match_player(player_id)
+
+
+func _is_active_match_player(player_id: StringName) -> bool:
+	var player: PlayerState = state.players.get(player_id)
+	return player != null and player.active and player.connected and not player.pending and not player.spectator
+
+
+static func _is_unit_point(point: Variant) -> bool:
+	if not point is Array or point.size() != 2:
+		return false
+	for coordinate in point:
+		if (
+			(not coordinate is int and not coordinate is float)
+			or not is_finite(float(coordinate)) or coordinate < 0 or coordinate > 1
+		):
+			return false
+	return true
+
+
+func _toggle_zetty(command: GameCommand, automatic: bool) -> CommandResult:
+	if not command.payload.is_empty():
+		return CommandResult.new(false, &"malformed_command")
+	if automatic or not can_toggle_zetty(command.player_id):
+		return CommandResult.new(false, &"zetty_unavailable")
+	var player: PlayerState = state.players[command.player_id]
+	player.zetty_enabled = not player.zetty_enabled
+	_accepted_command_ids[command.player_id][command.command_id] = true
+	return CommandResult.new(true, &"", [DomainEvent.new(
+		EventKinds.ZETTY_TOGGLED, {"player_id": str(player.player_id), "enabled": player.zetty_enabled}
+	)])
+
+
 func _set_avatar(command: GameCommand) -> CommandResult:
 	var error := _validate_lifecycle_command(command)
 	if not error.is_empty():
@@ -201,10 +283,13 @@ func _set_avatar(command: GameCommand) -> CommandResult:
 	var avatar := GameTypes.canonical_avatar_id(requested_avatar)
 	if avatar not in GameTypes.AVATAR_IDS:
 		return CommandResult.new(false, &"invalid_avatar")
-	if not player.avatar_id.is_empty():
-		return CommandResult.new(false, &"avatar_already_set")
 	if not (player.active or player.pending or player.spectator):
 		return CommandResult.new(false, &"not_active_player")
+	# Players joining a running game can still set their initial portrait.
+	if state.config.match_started and (
+		not player.avatar_id.is_empty() or not (player.pending or player.spectator)
+	):
+		return CommandResult.new(false, &"config_locked")
 	player.avatar_id = avatar
 	_accepted_command_ids[command.player_id][command.command_id] = true
 	return CommandResult.new(true)
@@ -249,7 +334,7 @@ func _submit_start(command: GameCommand, now_msec: int) -> CommandResult:
 			var needed_halves: int = state.players[command.player_id].replenishment_needed * 2
 			if needed_halves == 0:
 				return CommandResult.new(false, &"no_replenishment_needed")
-			var request_error := _validate_partial_request(command.payload.request, needed_halves)
+			var request_error := _validate_replenishment_request(command.payload.request, needed_halves)
 			if not request_error.is_empty():
 				return CommandResult.new(false, request_error)
 			_start_requests[command.player_id] = command.payload.request.duplicate()
@@ -258,12 +343,17 @@ func _submit_start(command: GameCommand, now_msec: int) -> CommandResult:
 		CommandKinds.SET_READY:
 			if not command.payload.has("ready") or not command.payload.ready is bool:
 				return CommandResult.new(false, &"malformed_command")
-			if (
-				state.players[command.player_id].replenishment_needed == 0
-				and not command.payload.ready
-			):
+			var player: PlayerState = state.players[command.player_id]
+			var needed_halves := player.replenishment_needed * 2
+			if needed_halves == 0 and not command.payload.ready:
 				return CommandResult.new(false, &"no_replenishment_needed")
-			state.players[command.player_id].ready = command.payload.ready
+			if needed_halves > 0 and command.payload.ready:
+				var request_error := _validate_replenishment_request(
+					_start_requests.get(command.player_id, {}), needed_halves, true
+				)
+				if not request_error.is_empty():
+					return CommandResult.new(false, request_error)
+			player.ready = command.payload.ready
 			_ensure_phase_clock(now_msec)
 			var events: Array[DomainEvent] = []
 			if _all_active_ready():
@@ -292,7 +382,7 @@ func _prepare_start_phase() -> Array[DomainEvent]:
 			pending_player.match_score = 0
 			pending_player.round_wins = 0
 			pending_player.hand = CardFactory.build_opening_hand(
-				state.piles, state.rng, state.allocate_card_id
+				state.piles, state.rng, state.allocate_card_id, state.active_context
 			)
 			pending_player.ability_hand = state.ability_deck.draw(
 				player_id, mini(state.ability_deck.starting_hand_size, state.ability_deck.end_hand_limit), state.rng
@@ -302,6 +392,7 @@ func _prepare_start_phase() -> Array[DomainEvent]:
 		if player.active and not player.pending:
 			player.replenishment_needed = max(6 - player.hand.size(), 0)
 			player.ready = state.config.match_started and player.replenishment_needed == 0
+	state.refresh_joker_defaults()
 	state.start_prepared_round = state.round_number
 	state.phase_started_msec = -1
 	state.phase_deadline_msec = -1
@@ -313,7 +404,9 @@ func _ensure_phase_clock(now_msec: int) -> void:
 	if state.phase_started_msec >= 0:
 		return
 	state.phase_started_msec = now_msec
-	if state.phase == GameTypes.Phase.MAIN_1 or state.phase == GameTypes.Phase.MAIN_2:
+	if state.phase == GameTypes.Phase.MAIN_2:
+		state.phase_deadline_msec = _phase_deadline_after(now_msec, _main_two_time_limit_msec())
+	elif state.phase == GameTypes.Phase.MAIN_1:
 		state.phase_deadline_msec = _phase_deadline_after(now_msec, state.config.public_hard_limit_msec)
 	else:
 		state.phase_deadline_msec = _phase_deadline_after(now_msec, state.config.phase_timers[state.phase])
@@ -358,7 +451,7 @@ func _finish_start(now_msec: int) -> Array[DomainEvent]:
 		if player.replenishment_needed > 0:
 			var cards: Array[FullCardState] = CardFactory.draw_replenishment(
 				state.piles, completed_requests[str(player_id)], state.rng,
-				state.allocate_card_id
+				state.allocate_card_id, state.active_context
 			)
 			player.hand.append_array(cards)
 			player.replenishment_needed = 0
@@ -413,7 +506,7 @@ func _submit_main_one(command: GameCommand, now_msec: int) -> CommandResult:
 	return CommandResult.new(false, &"command_not_allowed_in_phase")
 
 
-func _submit_main_two(command: GameCommand, now_msec: int) -> CommandResult:
+func _submit_main_two(command: GameCommand, now_msec: int, automatic: bool) -> CommandResult:
 	match command.kind:
 		CommandKinds.SET_READY:
 			if not command.payload.has("ready") or not command.payload.ready is bool:
@@ -424,7 +517,8 @@ func _submit_main_two(command: GameCommand, now_msec: int) -> CommandResult:
 			var player: PlayerState = state.players[command.player_id]
 			player.ready = command.payload.ready or player.ability_hand.is_empty()
 			var ready_events: Array[DomainEvent] = []
-			if _can_close_main_phase(now_msec):
+			var skip_review: bool = command.payload.ready and not automatic
+			if _can_close_main_phase(now_msec, skip_review):
 				ready_events = _finish_main_two(now_msec)
 			return CommandResult.new(true, &"", ready_events)
 		CommandKinds.PLAY_PUBLIC_ABILITY:
@@ -503,6 +597,8 @@ func _play_public_ability(command: GameCommand, now_msec: int) -> CommandResult:
 	else:
 		state.ability_deck.discard(ability)
 	events.append_array(_effect_registry.apply(ability.definition.effect_id, effect_context))
+	if ability.definition.timing == AbilityDefinition.Timing.FIELD:
+		state.refresh_joker_defaults()
 	if state.phase == GameTypes.Phase.MAIN_2 and not target_player_id.is_empty():
 		var target = state.players.get(target_player_id)
 		if target != null and target.locked_normal != null and target.locked_context != null:
@@ -598,6 +694,8 @@ func _begin_end(now_msec: int) -> Array[DomainEvent]:
 		events.append(DomainEvent.new(
 			EventKinds.FIELD_EXPIRED, {"ability_id": str(field.ability.definition.id)}, &"public"
 		))
+	if not expired_fields.is_empty():
+		state.refresh_joker_defaults()
 	_end_transaction_active = false
 	for queued: Dictionary in _queued_disconnects:
 		_apply_disconnect(queued.player_id, queued.detected_msec)
@@ -730,6 +828,8 @@ func remove_transient_participant(player_id: StringName) -> Array[DomainEvent]:
 	if player_id == state.host_player_id or not state.players.has(player_id):
 		return []
 	var player: PlayerState = state.players[player_id]
+	if not player.active and not player.spectator and not player.pending:
+		return []
 	var keep_result := state.match_complete and not player.spectator and not player.pending
 	if player.spectator:
 		state.config.unregister_spectator(player_id)
@@ -850,7 +950,7 @@ func _join_active(command: GameCommand) -> CommandResult:
 	player.activation_round = state.round_number if joining_open_lobby else state.round_number + 1
 	if joining_open_lobby:
 		player.hand = CardFactory.build_opening_hand(
-			state.piles, state.rng, state.allocate_card_id
+			state.piles, state.rng, state.allocate_card_id, state.active_context
 		)
 		player.ability_hand = state.ability_deck.draw(
 			command.player_id, state.ability_deck.starting_hand_size, state.rng
@@ -903,6 +1003,21 @@ func _submit_reconnect(command: GameCommand, now_msec: int) -> CommandResult:
 	return CommandResult.new(true, &"", [DomainEvent.new(
 		&"player_reconnected", {"player_id": str(command.player_id)}, &"public"
 	)])
+
+
+func _leave_room(command: GameCommand, now_msec: int) -> CommandResult:
+	if not command.payload.is_empty():
+		return CommandResult.new(false, &"malformed_command")
+	var error := _validate_lifecycle_command(command)
+	if not error.is_empty():
+		return CommandResult.new(false, error)
+	if command.player_id == state.host_player_id:
+		return CommandResult.new(false, &"host_owns_room")
+	var events := remove_transient_participant(command.player_id)
+	if not events.is_empty():
+		return CommandResult.new(true, &"", events)
+	# If the host started a rematch before the leave arrived, release that live seat too.
+	return _forfeit_command(command, now_msec)
 
 
 func _forfeit_command(command: GameCommand, now_msec: int) -> CommandResult:
@@ -1087,10 +1202,15 @@ func _commit_manipulation(command: GameCommand, now_msec: int) -> CommandResult:
 	)
 	if not choice_error.is_empty():
 		return CommandResult.new(false, choice_error)
+	var joker_choices: Variant = command.payload.get("joker_choices", [])
+	var joker_error := ManipulationResolver.validate_joker_choices(player.hand, command.payload.choices, joker_choices)
+	if not joker_error.is_empty():
+		return CommandResult.new(false, joker_error)
 	_ensure_phase_clock(now_msec)
 	var before := {}
 	for card: FullCardState in player.hand:
 		before[card.card_id] = card.face_snapshot()
+	ManipulationResolver.apply_joker_choices(player.hand, joker_choices)
 	ManipulationResolver.apply(
 		ability.definition,
 		player.hand,
@@ -1107,10 +1227,33 @@ func _commit_manipulation(command: GameCommand, now_msec: int) -> CommandResult:
 		var after := card.face_snapshot()
 		if before[card.card_id] != after:
 			changes.append({"before": before[card.card_id], "after": after})
+			_sync_manipulated_joker_choices(player, card, before[card.card_id], after)
+	_prune_ineligible_staging(player)
 	return CommandResult.new(true, &"", [DomainEvent.new(EventKinds.MANIPULATION_RESOLVED, {
 		"ability_id": str(ability.definition.id), "source_player_id": str(command.player_id),
 		"card_changes": changes,
 	}, &"player", command.player_id)])
+
+
+func _sync_manipulated_joker_choices(player: PlayerState, card: FullCardState, before: Dictionary, after: Dictionary) -> void:
+	var submissions: Array = [player.staged_submission]
+	if player.deadline_submission is Array:
+		submissions.append(player.deadline_submission)
+	for half_index in 2:
+		var half := card.half_at(half_index)
+		var key := "first" if half_index == 0 else "second"
+		if not half.is_joker() or before[key] == after[key]:
+			continue
+		for submission: Array in submissions:
+			for selection: Dictionary in submission:
+				if StringName(selection.card_id) != card.card_id:
+					continue
+				for choice: Dictionary in selection.get("joker_choices", []):
+					if choice.half_index == half_index:
+						choice.merge({
+							"context": half.effective_context(), "suit": half.effective_suit(),
+							"rank": half.effective_rank(),
+						}, true)
 
 
 func _configure_joker(command: GameCommand) -> CommandResult:
@@ -1131,7 +1274,7 @@ func _configure_joker(command: GameCommand) -> CommandResult:
 		return CommandResult.new(false, &"joker_choice_for_normal_half")
 	var context: Variant = payload.get("context")
 	var suit: Variant = payload.get("suit")
-	var rank: Variant = payload.get("rank", half.joker_rank)
+	var rank: Variant = payload.get("rank", half.effective_rank())
 	var error := HalfCardState.joker_choice_error(context, suit, rank)
 	if not error.is_empty():
 		return CommandResult.new(false, error)
@@ -1194,7 +1337,7 @@ func _stage_hand(command: GameCommand, now_msec: int, for_deadline := false) -> 
 		var canonical_choices: Array = []
 		for choice: Dictionary in selection.joker_choices:
 			var half := card.half_at(choice.half_index)
-			var rank: int = choice.get("rank", half.joker_rank)
+			var rank: int = choice.get("rank", half.effective_rank())
 			if not for_deadline:
 				half.set_joker_choice(choice.context, choice.suit, rank)
 			var canonical := {
@@ -1202,7 +1345,7 @@ func _stage_hand(command: GameCommand, now_msec: int, for_deadline := false) -> 
 				"context": choice.context,
 				"suit": choice.suit,
 			}
-			if rank > 0 or for_deadline:
+			if rank > 0 or choice.has("rank") or for_deadline:
 				canonical["rank"] = rank
 			canonical_choices.append(canonical)
 		canonical_choices.sort_custom(func(left: Dictionary, right: Dictionary):
@@ -1269,6 +1412,26 @@ func _lock_player_hand(
 	return &""
 
 
+func _prune_ineligible_staging(player: PlayerState) -> void:
+	if player.staged_submission.is_empty() and not player.deadline_submission is Array:
+		return
+	var contexts := FieldEffectResolver.active_contexts(state.active_context, state.ability_deck.active_fields())
+	var eligible := func(selection: Dictionary) -> bool:
+		var card := _hand_card(player.player_id, StringName(selection.card_id))
+		if card == null or card.card_id in player.submission_locked_card_ids:
+			return false
+		var half := card.half_at(selection.half_index)
+		if not half.is_joker():
+			return half.effective_context() in contexts
+		var choices: Array = selection.get("joker_choices", [])
+		return choices.any(func(choice: Dictionary):
+			return choice.half_index == selection.half_index and choice.context in contexts
+		)
+	player.staged_submission.assign(player.staged_submission.filter(eligible))
+	if player.deadline_submission is Array:
+		player.deadline_submission = player.deadline_submission.filter(eligible)
+
+
 func _calculate_player_score(player: PlayerState) -> ScoringTypes.ScoreBreakdown:
 	var field_components: Array[ScoringTypes.MultiplierComponent] = []
 	if player.locked_context != null:
@@ -1293,6 +1456,7 @@ func _finish_hand_play(now_msec: int) -> Array[DomainEvent]:
 			continue
 		player.pending_manipulation.clear()
 		if not player.hand_locked:
+			_prune_ineligible_staging(player)
 			if player.deadline_submission is Array:
 				player.staged_submission.assign(player.deadline_submission)
 				player.has_staged_submission = true
@@ -1327,7 +1491,7 @@ func _resolve_hand_play(now_msec: int) -> Array[DomainEvent]:
 	_update_main_readiness()
 	state.phase = GameTypes.Phase.MAIN_2
 	state.phase_started_msec = now_msec
-	state.phase_deadline_msec = _phase_deadline_after(now_msec, state.config.public_hard_limit_msec)
+	state.phase_deadline_msec = _phase_deadline_after(now_msec, _main_two_time_limit_msec())
 	state.reaction_deadline_msec = -1
 	events.append(DomainEvent.new(
 		EventKinds.PHASE_CHANGED, {"phase": GameTypes.Phase.MAIN_2}, &"public"
@@ -1402,7 +1566,9 @@ func _remove_held_ability(player_id: StringName, ability: AbilityState) -> void:
 	state.players[player_id].ability_hand.erase(ability)
 
 
-func _validate_partial_request(request: Dictionary, needed_halves: int) -> StringName:
+func _validate_replenishment_request(
+	request: Dictionary, needed_halves: int, require_complete: bool = false
+) -> StringName:
 	var total := 0
 	for context in request:
 		if not context is int or context < GameTypes.Context.RISE or context > GameTypes.Context.FALL:
@@ -1416,6 +1582,8 @@ func _validate_partial_request(request: Dictionary, needed_halves: int) -> Strin
 		total += request[context]
 	if total > needed_halves:
 		return &"request_exceeds_needed_halves"
+	if require_complete and total < needed_halves:
+		return &"incomplete_replenishment_request"
 	return &""
 
 
@@ -1429,21 +1597,25 @@ func _update_main_readiness(reset_manual_ready: bool = true) -> void:
 			player.ready = false
 
 
-func _can_close_main_phase(now_msec: int) -> bool:
+func _can_close_main_phase(now_msec: int, skip_review: bool = false) -> bool:
 	if not _all_active_ready() or now_msec < state.reaction_deadline_msec:
 		return false
-	if state.phase != GameTypes.Phase.MAIN_2:
+	if state.phase != GameTypes.Phase.MAIN_2 or skip_review:
 		return true
+	return now_msec >= state.phase_started_msec + _main_two_review_msec()
+
+
+func _main_two_time_limit_msec() -> int:
+	return maxi(state.config.public_hard_limit_msec, _main_two_review_msec())
+
+
+func _main_two_review_msec() -> int:
 	var revealed_seats := 0
 	for player_id in state.seat_order:
 		var player: PlayerState = state.players[player_id]
-		if not player.active or player.pending:
-			continue
-		if not player.ability_hand.is_empty():
-			return true
-		if player.submission_revealed:
+		if player.active and not player.pending and player.submission_revealed:
 			revealed_seats += 1
-	return now_msec >= state.phase_started_msec + revealed_seats * GameTypes.MAIN_2_REVIEW_MSEC_PER_PLAYER
+	return revealed_seats * GameTypes.MAIN_2_REVIEW_MSEC_PER_PLAYER
 
 
 func _all_active_ready() -> bool:

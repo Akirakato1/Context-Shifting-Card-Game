@@ -281,6 +281,7 @@ func test_joker_draft_is_owner_only_and_resolved_view_is_public() -> void:
 		"half_index": 0,
 		"context": GameTypes.Context.FALL,
 		"suit": GameTypes.Suit.SEA,
+		"rank": 1,
 	}]
 	assert_true(controller.submit(GameCommand.new(
 		&"stage-joker", &"one", CommandKinds.STAGE_HAND, {"cards": [{
@@ -349,7 +350,7 @@ func test_joker_draft_is_owner_only_and_resolved_view_is_public() -> void:
 	assert_eq(revealed_views[0], revealed_views[1])
 	assert_eq(revealed_views[1], revealed_views[2])
 	assert_eq(revealed_views[0][0].halves[0].context, GameTypes.Context.FALL)
-	assert_eq(revealed_views[0][0].halves[0].rank, 0)
+	assert_eq(revealed_views[0][0].halves[0].rank, 1)
 	assert_eq(revealed_views[0][0].halves[0].suit, GameTypes.Suit.SEA)
 	var public_text := JSON.stringify(revealed_views[0])
 	assert_false(public_text.contains("copy_id"))

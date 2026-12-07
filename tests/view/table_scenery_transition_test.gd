@@ -66,7 +66,9 @@ func test_suit_clock_keeps_a_fixed_clockwise_order_in_the_dashboard_corner() -> 
 		assert_true(mountain.anchor_top < cloud.anchor_top)
 		assert_true(cloud.anchor_left > mountain.anchor_left)
 		assert_true(sea.anchor_left < mountain.anchor_left)
-		assert_eq(suit_clock.tooltip_text, "Suit clock\nMountain → Cloud → Sea → Mountain")
+		assert_eq(suit_clock.accessibility_name, "Suit clock")
+		assert_eq(suit_clock.accessibility_description, "Mountain → Cloud → Sea → Mountain")
+		assert_eq(suit_clock.tooltip_text, "")
 		for emblem in [mountain, cloud, sea]:
 			assert_eq(emblem.self_modulate, Color(1, 0.81, 0.27, 1))
 		var tray := scenery.get_node("HandTrayArt") as Control

@@ -20,11 +20,14 @@ const DisplayDiagnostics = preload("res://src/view/app/display_diagnostics.gd")
 const GameplayPreferences = preload("res://src/view/app/gameplay_preferences.gd")
 const CursorArtwork = preload("res://src/view/app/cursor_artwork.gd")
 const GameTypes = preload("res://src/core/common/game_types.gd")
+const NetworkDiagnostics := preload("res://src/network/network_diagnostics.gd")
 const MAIN_MENU_SCENE := preload("res://src/view/lobby/main_menu_screen.tscn")
 const GENERAL_SETTINGS_SCENE := preload("res://src/view/lobby/general_settings_screen.tscn")
 const LOBBY_SCENE := preload("res://src/view/lobby/lobby_screen.tscn")
 const MATCH_SCENE := preload("res://src/view/match/match_screen.tscn")
 const RESULTS_SCENE := preload("res://src/view/results/results_screen.tscn")
+const TITLE_FONT := preload("res://assets/fonts/mountain_king/MountainKingRegular.ttf")
+const BROWSER_FALLBACK_FONT := preload("res://assets/fonts/dejavu_sans/DejaVuSans.ttf")
 const WEBRTC_EXTENSION_PATH := "res://addons/webrtc_native/webrtc_native.gdextension"
 const STARTUP_SMOKE_PREFIX := "--startup-smoke="
 
@@ -50,6 +53,9 @@ var _avatar_id := ""
 
 
 func _ready() -> void:
+	if OS.has_feature("web"):
+		TITLE_FONT.set_fallbacks([BROWSER_FALLBACK_FONT])
+		ThemeDB.set_fallback_font(BROWSER_FALLBACK_FONT)
 	var mode := DisplayPreferences.load_mode()
 	DisplayPreferences.apply(get_window(), mode)
 	DisplayDiagnostics.record(get_window(), mode, "launch", true)
@@ -100,6 +106,8 @@ func bind_session(session: Variant) -> void:
 	if _session != null and _session != session:
 		_disconnect_if_present(_session, "snapshot_applied", _on_snapshot_applied)
 		_disconnect_if_present(_session, "spectator_views_received", _on_spectator_views_received)
+		_disconnect_if_present(_session, "tomato_thrown", _on_tomato_thrown)
+		_disconnect_if_present(_session, "piano_note_changed", _on_piano_note_changed)
 		_disconnect_if_present(_session, "events_applied", _on_events_applied)
 		_disconnect_if_present(_session, "session_failed", _on_session_failed)
 		_disconnect_if_present(_session, "connection_state_changed", _on_connection_state_changed)
@@ -112,6 +120,8 @@ func bind_session(session: Variant) -> void:
 		return
 	_connect_if_present(session, "snapshot_applied", _on_snapshot_applied)
 	_connect_if_present(session, "spectator_views_received", _on_spectator_views_received)
+	_connect_if_present(session, "tomato_thrown", _on_tomato_thrown)
+	_connect_if_present(session, "piano_note_changed", _on_piano_note_changed)
 	_connect_if_present(session, "events_applied", _on_events_applied)
 	_connect_if_present(session, "session_failed", _on_session_failed)
 	_connect_if_present(session, "connection_state_changed", _on_connection_state_changed)
@@ -187,6 +197,14 @@ func present_state(state: Dictionary) -> void:
 	var requested_screen := StringName(state.get("screen_id", ""))
 	if int(state.get("phase", -1)) == GameTypes.Phase.COMPLETE:
 		requested_screen = &"results"
+	if requested_screen == &"lobby":
+		var local_id := str(state.get("private_player_id", ""))
+		for player: Dictionary in state.get("players", []):
+			if not local_id.is_empty() and player.get("player_id") == local_id:
+				var avatar := str(player.get("avatar_id", ""))
+				if avatar in GameTypes.AVATAR_IDS:
+					_avatar_id = avatar
+				break
 	if requested_screen in [&"lobby", &"match", &"results"] and requested_screen != _current_screen_id:
 		show_screen(requested_screen, state)
 	elif _current_screen != null and _current_screen.has_method("render"):
@@ -204,6 +222,9 @@ func _input(event: InputEvent) -> void:
 		_current_screen_id not in [&"match", &"lobby"] or not is_instance_valid(_current_screen)
 		or is_instance_valid(_settings_overlay) or not event is InputEventKey or not event.pressed
 	):
+		return
+	if _current_screen_id == &"match" and _current_screen.handle_zetty_key(event):
+		get_viewport().set_input_as_handled()
 		return
 	var action := gameplay_preferences.hotkey_action(event.get_keycode_with_modifiers())
 	if action.is_empty():
@@ -225,6 +246,16 @@ func _on_snapshot_applied(snapshot: Dictionary, sequence: int) -> void:
 func _on_spectator_views_received(views: Dictionary) -> void:
 	if _current_screen_id == &"match" and is_instance_valid(_current_screen):
 		_current_screen.update_spectator_views(views)
+
+
+func _on_tomato_thrown(payload: Dictionary) -> void:
+	if _current_screen_id == &"match" and is_instance_valid(_current_screen):
+		_current_screen.present_tomato_event(payload)
+
+
+func _on_piano_note_changed(payload: Dictionary) -> void:
+	if _current_screen_id == &"match" and is_instance_valid(_current_screen):
+		_current_screen.present_piano_note(payload)
 
 
 func _on_events_applied(events: Array, sequence: int) -> void:
@@ -262,6 +293,13 @@ func _on_command_result(
 			_current_screen.render(_last_presentation)
 			_current_screen.show_error(&"ready_update_failed")
 		return
+	if _current_screen_id == &"lobby" and kind == CommandKinds.SET_AVATAR:
+		if not bool(result.get("accepted", false)):
+			var reason := StringName(result.get("error_code", ""))
+			_current_screen.show_error(
+				reason if reason in [&"config_locked", &"invalid_avatar"] else &"avatar_update_failed"
+			)
+		return
 	if _current_screen_id != &"match" or not _current_screen.has_method("handle_command_result"):
 		return
 	_current_screen.handle_command_result(
@@ -278,11 +316,14 @@ func _on_command_blocked(kind: StringName, reason: StringName) -> void:
 
 
 func _on_session_failed(reason: String) -> void:
+	if reason == "host_closed":
+		_return_to_menu()
+		return
 	command_gateway.set_input_locked(true)
 	presentation_queue.skip_to_latest()
 	_set_connection("failed", reason)
 	if _current_screen_id in [&"menu", &"create_lobby", &"join_lobby"]:
-		_current_screen.show_error(_connection_error_message(reason))
+		_current_screen.show_error(_connection_error_message(reason), NetworkDiagnostics.connection_report())
 	elif _current_screen_id == &"lobby" and _current_screen.has_method("show_error"):
 		_current_screen.show_error(StringName(reason))
 	elif _current_screen_id == &"match" and _current_screen.has_method("show_connection_failure"):
@@ -326,12 +367,12 @@ func _wire_current_screen() -> void:
 			_current_screen.bot_avatar_requested.connect(func(bot_id: StringName, avatar: String):
 				_on_lobby_intent(&"set_bot_avatar", {"bot_id": bot_id, "avatar": avatar})
 			)
-			_current_screen.practice_avatar_requested.connect(func(avatar: String):
-				_on_lobby_intent(&"set_practice_avatar", {"avatar": avatar})
+			_current_screen.player_avatar_requested.connect(func(avatar: String):
+				_on_lobby_intent(CommandKinds.SET_AVATAR, {"avatar_id": avatar})
 			)
 			_current_screen.ready_requested.connect(func(ready: bool): _on_lobby_intent(&"ready", {"ready": ready}))
 			_current_screen.start_requested.connect(func(): _on_lobby_intent(&"start", {}))
-			_current_screen.leave_requested.connect(_return_to_menu)
+			_current_screen.leave_requested.connect(_on_room_leave_requested)
 			_current_screen.retry_requested.connect(func(): _on_connection_action(&"retry"))
 		&"match":
 			_current_screen.set_draw_speed(gameplay_preferences.draw_speed)
@@ -342,11 +383,12 @@ func _wire_current_screen() -> void:
 			)
 			_current_screen.connection_action_requested.connect(_on_connection_action)
 			_connect_if_present(_current_screen, "settings_requested", _open_general_settings)
-			_connect_if_present(_current_screen, "leave_requested", _on_match_leave_requested)
+			_connect_if_present(_current_screen, "leave_requested", _on_room_leave_requested)
 		&"results":
+			_current_screen.gameplay_preferences = gameplay_preferences
 			_current_screen.rematch_requested.connect(_on_rematch_requested)
 			_current_screen.return_to_lobby_requested.connect(_on_return_to_lobby_requested)
-			_current_screen.menu_requested.connect(_return_to_menu)
+			_current_screen.menu_requested.connect(_on_room_leave_requested)
 
 
 func _on_menu_screen_requested(screen_id: StringName) -> void:
@@ -368,6 +410,8 @@ func _open_general_settings() -> void:
 	_settings_overlay.preferences = gameplay_preferences
 	_settings_overlay.back_requested.connect(_close_general_settings)
 	_screen_host.add_child(_settings_overlay)
+	if _current_screen_id == &"match" and is_instance_valid(_current_screen):
+		_current_screen.set_tutorial_paused(true)
 
 
 func _apply_draw_speed(speed: int) -> void:
@@ -381,6 +425,8 @@ func _close_general_settings() -> void:
 	_screen_host.remove_child(_settings_overlay)
 	_settings_overlay.queue_free()
 	_settings_overlay = null
+	if _current_screen_id == &"match" and is_instance_valid(_current_screen):
+		_current_screen.set_tutorial_paused(false)
 	var previous_focus: Control = _settings_previous_focus.get_ref() if _settings_previous_focus != null else null
 	_settings_previous_focus = null
 	if is_instance_valid(previous_focus) and previous_focus.is_visible_in_tree():
@@ -406,10 +452,10 @@ func _begin_host_runtime(player_name: String) -> void:
 	_avatar_id = _current_screen.avatar_id()
 	host_requested.emit(player_name)
 	_replace_runtime_session()
+	NetworkDiagnostics.clear_recent_events()
 	var error: Error = _session.start_host(_signaling_url(), player_name, _avatar_id)
 	if error != OK:
-		_set_connection("idle", "")
-		_show_current_error("Could not start the room service (%d)." % error)
+		_show_room_start_error("Could not start the room service (%d).", error)
 
 
 func _begin_join_runtime(player_name: String, room_code: String, role: String) -> void:
@@ -417,12 +463,18 @@ func _begin_join_runtime(player_name: String, room_code: String, role: String) -
 	_avatar_id = _current_screen.avatar_id()
 	join_requested.emit(player_name, room_code, role)
 	_replace_runtime_session()
+	NetworkDiagnostics.clear_recent_events()
 	var error: Error = _session.start_join(
 		_signaling_url(), room_code, role, player_name, _avatar_id
 	)
 	if error != OK:
-		_set_connection("idle", "")
-		_show_current_error("Could not contact that room (%d)." % error)
+		_show_room_start_error("Could not contact that room (%d).", error)
+
+
+func _show_room_start_error(message: String, error: Error) -> void:
+	_set_connection("idle", "")
+	var report := "%s\nConnection start error %d" % [NetworkDiagnostics.connection_report(), error]
+	_current_screen.show_error(message % error, report)
 
 
 func _replace_runtime_session() -> void:
@@ -451,11 +503,11 @@ func _on_lobby_intent(kind: StringName, payload: Dictionary) -> void:
 		&"set_bot_avatar":
 			if _session.has_method("set_bot_avatar"):
 				error = _session.set_bot_avatar(payload.bot_id, payload.avatar)
-		&"set_practice_avatar":
-			if _session.has_method("set_practice_avatar"):
-				error = _session.set_practice_avatar(payload.avatar)
-				if error.is_empty():
-					_avatar_id = GameTypes.canonical_avatar_id(payload.avatar)
+		CommandKinds.SET_AVATAR:
+			if bool(_last_presentation.get("is_practice", false)) and _session.has_method("set_practice_avatar"):
+				error = _session.set_practice_avatar(payload.avatar_id)
+			else:
+				command_gateway.send(CommandKinds.SET_AVATAR, payload, true)
 		&"ready":
 			command_gateway.send(&"set_lobby_ready", {"ready": bool(payload.get("ready", false))}, true)
 		&"start":
@@ -468,8 +520,8 @@ func _on_lobby_intent(kind: StringName, payload: Dictionary) -> void:
 		_current_screen.show_error(error)
 
 
-func _on_match_leave_requested() -> void:
-	if _session != null and _session.has_method("request_match_leave") and _session.request_match_leave():
+func _on_room_leave_requested() -> void:
+	if _session != null and _session.has_method("request_room_leave") and _session.request_room_leave():
 		command_gateway.set_input_locked(true)
 		return
 	_return_to_menu()
@@ -521,14 +573,22 @@ func _connection_error_message(reason: String) -> String:
 func _on_match_intent(kind: StringName, payload: Dictionary) -> void:
 	if _last_presentation.get("local_role", "") == "spectator":
 		return
-	if kind in [&"tutorial_next", &"tutorial_flip"]:
+	if kind in [&"tutorial_next", &"tutorial_flip", &"tutorial_help_closed"]:
 		if _session is TutorialGameSession:
-			if kind == &"tutorial_next":
-				_session.advance_lesson()
-			else:
+			if kind == &"tutorial_flip":
 				_session.complete_card_flip(StringName(payload.card_id), int(payload.top_half))
+			else:
+				_session.advance_lesson(kind == &"tutorial_help_closed")
 		return
 	game_intent_requested.emit(kind, payload.duplicate(true))
+	if kind == &"throw_tomato":
+		if _session != null and _session.has_method("send_tomato"):
+			_session.send_tomato(payload)
+		return
+	if kind == &"piano_note":
+		if _session != null and _session.has_method("send_piano_note"):
+			_session.send_piano_note(payload)
+		return
 	if _session != null:
 		command_gateway.send(kind, payload, kind == CommandKinds.UPDATE_HAND_DRAFT)
 
@@ -571,6 +631,8 @@ func _lobby_from_result(payload: Dictionary) -> Dictionary:
 		if not player is Dictionary:
 			continue
 		var spectator := bool(player.get("spectator", false))
+		if not spectator and not bool(player.get("active", true)):
+			continue
 		if spectator: spectator_count += 1
 		else: active_count += 1
 		rows.append({

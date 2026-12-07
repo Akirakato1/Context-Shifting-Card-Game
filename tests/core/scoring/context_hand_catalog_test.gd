@@ -52,7 +52,7 @@ func test_every_family_threshold_has_the_configured_priority_and_exact_multiplie
 			)
 
 
-func test_priority_resolves_overlaps_in_favor_of_stronger_mixed_shapes() -> void:
+func test_highest_base_multiplier_wins_when_context_shapes_overlap() -> void:
 	var definitions := ContextHandCatalog.definitions()
 	assert_eq(
 		ContextHandEvaluator.evaluate_contexts(_contexts(6, 3, 3), definitions).category_id,
@@ -70,6 +70,21 @@ func test_priority_resolves_overlaps_in_favor_of_stronger_mixed_shapes() -> void
 		ContextHandEvaluator.evaluate_contexts(_contexts(5, 5, 2), definitions).category_id,
 		&"rise_flourish_5"
 	)
+	assert_eq(
+		ContextHandEvaluator.evaluate_contexts(_contexts(6, 1, 1), definitions).category_id,
+		&"rise_6"
+	)
+	assert_eq(
+		ContextHandEvaluator.evaluate_contexts(_contexts(5, 4, 3), definitions).category_id,
+		&"all_contexts_3"
+	)
+
+
+func test_context_priority_breaks_equal_base_multiplier_ties() -> void:
+	var result := ContextHandEvaluator.evaluate_contexts(
+		_contexts(5, 2, 1), ContextHandCatalog.definitions()
+	)
+	assert_eq(result.category_id, &"all_contexts_1")
 
 
 func test_multiplier_strictly_increases_within_each_context_pattern() -> void:

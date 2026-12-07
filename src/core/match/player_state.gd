@@ -16,6 +16,7 @@ var hand: Array[FullCardState] = []
 var ability_hand: Array[AbilityState] = []
 var abilities_disabled := false
 var avatar_id := ""
+var zetty_enabled := false
 var match_score := 0
 var round_wins := 0
 var replenishment_needed := 0

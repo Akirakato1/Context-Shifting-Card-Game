@@ -71,6 +71,31 @@ func test_replenishment_pairs_one_shuffled_pool_and_can_make_same_context_cards(
 	assert_true(found_same_context_pair, "later replenishment must permit AA/BB/CC pairings")
 
 
+func test_drawn_joker_starts_in_the_current_context_and_resets_on_redraw() -> void:
+	var piles := _build_piles(4)
+	var joker := HalfCardState.new(
+		&"drawn-joker", GameTypes.Context.FALL, 0, HalfCardState.NO_SUIT, GameTypes.HalfKind.JOKER
+	)
+	var normal := HalfCardState.new(&"drawn-normal", GameTypes.Context.FALL, 8, GameTypes.Suit.SEA)
+	var pile := ContextPile.new(GameTypes.Context.FALL, [joker, normal])
+	piles[GameTypes.Context.FALL] = pile
+	var request := {GameTypes.Context.FALL: 2}
+	var rng := RandomSource.new(122)
+	var cards := CardFactory.draw_replenishment(piles, request, rng, Callable(), GameTypes.Context.FLOURISH)
+	assert_eq(joker.effective_context(), GameTypes.Context.FLOURISH)
+	assert_eq(joker.effective_suit(), GameTypes.Suit.MOUNTAIN)
+	assert_eq(joker.effective_rank(), 1)
+	joker.set_joker_choice(GameTypes.Context.FALL, GameTypes.Suit.CLOUD, 4)
+	cards[0].leave_hand()
+	pile.discard(joker)
+	pile.discard(normal)
+	CardFactory.draw_replenishment(piles, request, rng, Callable(), GameTypes.Context.RISE)
+	assert_eq(joker.base_context, GameTypes.Context.FALL)
+	assert_eq(joker.effective_context(), GameTypes.Context.RISE)
+	assert_eq(joker.effective_suit(), GameTypes.Suit.MOUNTAIN)
+	assert_eq(joker.effective_rank(), 1)
+
+
 func test_card_ids_are_stable_for_the_same_seed_and_unique_within_a_draw() -> void:
 	var request := {
 		GameTypes.Context.RISE: 3,

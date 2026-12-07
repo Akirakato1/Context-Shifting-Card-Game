@@ -53,6 +53,7 @@ static func for_recipient(
 			"avatar_id": player.avatar_id if not player.avatar_id.is_empty() else GameTypes.default_avatar_id(player.seat_index),
 			"spectator": player.spectator, "active": player.active, "pending": player.pending,
 			"connected": player.connected,
+			"zetty_enabled": player.zetty_enabled,
 			"hand_count": player.hand.size() - (player.submitted_cards.size() if player.submission_revealed else 0),
 			"ability_count": player.ability_hand.size(), "match_score": player.match_score,
 			"round_wins": player.round_wins,
@@ -203,8 +204,10 @@ static func _spectator_half(half) -> Dictionary:
 		"effective_suit": half.effective_suit(),
 		"kind": half.effective_kind(),
 	}
-	if half.is_joker() and half.joker_suit >= 0:
-		face["mimic"] = {"context": half.joker_context, "suit": half.joker_suit, "rank": half.joker_rank}
+	if half.is_joker() and half.joker_context >= 0:
+		face["mimic"] = {
+			"context": half.effective_context(), "suit": half.effective_suit(), "rank": half.effective_rank(),
+		}
 	return face
 
 
@@ -303,8 +306,9 @@ static func _private_half(half) -> Dictionary:
 		"effective_context": half.effective_context(), "effective_rank": half.effective_rank(),
 		"effective_suit": half.effective_suit(),
 	}
-	if half.is_joker() and half.joker_suit >= 0:
+	if half.is_joker() and half.joker_context >= 0:
 		face["joker_context"] = half.joker_context
+	if half.is_joker() and half.joker_suit >= 0:
 		face["joker_suit"] = half.joker_suit
 		face["joker_rank"] = half.joker_rank
 	return face

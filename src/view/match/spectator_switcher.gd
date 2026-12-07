@@ -64,7 +64,7 @@ func render(players: Array, watching_id: String, ability: String, targeting: boo
 			var button := Button.new()
 			button.text = row[1]
 			button.icon = AvatarCatalog.front_texture(row[2])
-			button.tooltip_text = "Watch %s" % row[1]
+			button.accessibility_name = "Watch %s" % row[1]
 			button.custom_minimum_size = Vector2(112, 36)
 			button.clip_text = true
 			button.toggle_mode = true

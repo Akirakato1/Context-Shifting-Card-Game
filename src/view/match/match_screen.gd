@@ -13,22 +13,31 @@ const Rules := preload("res://src/view/help/rules_and_cards_modal.tscn")
 const AbilityDefinition := preload("res://src/core/abilities/ability_definition.gd")
 const TableScenery := preload("res://src/view/match/table_scenery.gd")
 const MatchButtonArt := preload("res://src/view/match/match_button_art.gd")
-const TableAbilityTargets := preload("res://src/view/match/table_ability_targets.gd")
 const CardInteractionAudio := preload("res://src/view/match/card_interaction_audio.gd")
 const GameplayPreferences := preload("res://src/view/app/gameplay_preferences.gd")
+const CommandKinds := preload("res://src/core/commands/command_kinds.gd")
 const AbilityFocusShader := preload("res://src/view/match/ability_focus.gdshader")
 const GameIcons := preload("res://src/view/common/game_icons.gd")
 const AbilityEffectAnimation := preload("res://src/view/match/ability_effect_animation.gd")
 const EventKinds := preload("res://src/core/events/event_kinds.gd")
 const SpectatorCockpit := preload("res://src/view/match/spectator_cockpit.gd")
 const SpectatorSwitcher := preload("res://src/view/match/spectator_switcher.gd")
+const PianoAudio := preload("res://src/view/match/piano_audio.gd")
+const PianoKeyboard := preload("res://src/view/match/piano_keyboard.gd")
 const VIEW_UPDATE_INTERVAL_MSEC := 100
-const MAX_FOCUS_REGIONS := 6
+const MAX_FOCUS_REGIONS := 8
+const RIGHT_TARGET_DRAWER_GAP := 12.0
 const PHASE_NAMES := ["SETUP", "START", "MAIN PHASE 1", "HAND PLAY", "MAIN PHASE 2", "END", "COMPLETE"]
 const OPENING_DRAW_WINDOW_MSEC := 2000
 const DRAW_STAGGER := 0.15
 const HISTORY_SCROLL_CENTER := Vector2(314, 1035)
 const HISTORY_SCROLL_SIZE := Vector2(53, 55)
+const ZETTY_SECRET := [KEY_Z, KEY_E, KEY_T, KEY_T, KEY_Y, KEY_O, KEY_N, KEY_E, KEY_G, KEY_A, KEY_I]
+const ZETTY_KEY_INTERVAL_MSEC := 3000
+const TOMATO_SEAT_PAN := {&"left": -0.85, &"right": 0.85, &"top": 0.0, &"bottom": 0.0}
+const TOMATO_LAUNCH_Y := TableScenery.SCORE_BAR_TOP + 25.0
+const TOMATO_OFF_TINT := Color(0.55, 0.55, 0.55)
+const PIANO_TOGGLE_GAP := 7.0
 const CONTEXT_EMBLEMS := [
 	preload("res://assets/artwork/context_emblems/context_emblem_rish.png"),
 	preload("res://assets/artwork/context_emblems/context_emblem_flourish.png"),
@@ -37,6 +46,7 @@ const CONTEXT_EMBLEMS := [
 
 var _model: Dictionary = {}
 var _active_ability: Dictionary = {}
+var _pending_manipulation_jokers: Array = []
 var _active_copy_id: StringName = &""
 var _active_ability_phase := -1
 var _primed_ability: Dictionary = {}
@@ -46,7 +56,7 @@ var _target_step: StringName
 var _eligible_seats: Array = []
 var _selected_seats: Array = []
 var _focus_regions := PackedVector4Array()
-var _table_targets := TableAbilityTargets.new()
+var _right_target_shift := 0.0
 var _ability_focus := ColorRect.new()
 var _focus_material := ShaderMaterial.new()
 var _card_audio := CardInteractionAudio.new()
@@ -66,6 +76,10 @@ var _spectator_views: Dictionary = {}
 var _watched_player_id := ""
 var _last_view_sent: Dictionary = {}
 var _next_view_update_msec := 0
+var _zetty_key_index := 0
+var _zetty_last_key_msec := 0
+var _tutorial_paused := false
+var _piano_audio := PianoAudio.new()
 
 @export_group("Artwork")
 @export var show_placeholder_guides := true
@@ -92,6 +106,8 @@ var _next_view_update_msec := 0
 @onready var _ability_panel: AbilityPanel = $AbilityPanel
 @onready var _discard_notice: PanelContainer = $DiscardNotice
 @onready var _discard_notice_title: Label = $DiscardNotice/Title
+@onready var _zetty_notice: PanelContainer = $ZettyNotice
+@onready var _zetty_notice_timer: Timer = $ZettyNotice/Timer
 @onready var _targeting_overlay: TargetingOverlay = $TargetingOverlay
 @onready var _history_toggle: Button = $AbilityHistory/Toggle
 @onready var _history_drawer: PanelContainer = $AbilityHistory/Drawer
@@ -100,9 +116,31 @@ var _next_view_update_msec := 0
 @onready var _connection_overlay: Control = $ConnectionOverlay
 @onready var _connection_message: Label = $ConnectionOverlay/Panel/Layout/Message
 @onready var _connection_action_button: Button = $ConnectionOverlay/Panel/Layout/ActionButton
+@onready var _suit_clock: Control = $TableScenery/SuitClock
+@onready var _tomato_toggle: Button = $TomatoToggle
+@onready var _tomato_effects = $TomatoEffects
+@onready var _piano_toggle: Button = $PianoToggle
+@onready var _piano_keyboard: PianoKeyboard = $PianoKeyboard
+@onready var _tomato_protected_controls: Array[Control] = [
+	$MenuButton, $HelpButton, $Header/Timer, $PhaseBadge, $RoundBadge, $ZettyNotice,
+	$AbilityPanel/Drawer, $AbilityPanel/ToggleButton, $AbilityPanel/DetailsMode,
+	$AbilityHistory/Drawer, $AbilityHistory/Toggle, $PracticeCompanion, $PracticeCompanion/Bubble,
+	$DiscardNotice, $Tutorial, $PhaseControls/StartControls/ReadyButton, $PhaseControls/MainControls/ReadyButton,
+	$PianoToggle, $PianoKeyboard,
+]
 
 
 func _ready() -> void:
+	MatchButtonArt.skin(_tomato_toggle, MatchButtonArt.ROUND)
+	_tomato_toggle.toggled.connect(_update_tomato_toggle)
+	_update_tomato_toggle(_tomato_toggle.button_pressed)
+	_suit_clock.item_rect_changed.connect(_align_tomato_toggle)
+	MatchButtonArt.skin(_piano_toggle, MatchButtonArt.ROUND)
+	_piano_toggle.toggled.connect(_update_piano_toggle)
+	_piano_keyboard.note_changed.connect(_on_piano_key)
+	_piano_audio.name = "PianoAudio"
+	add_child(_piano_audio)
+	_update_piano_toggle(false)
 	_spectator_switcher.name = "SpectatorSwitcher"
 	_spectator_switcher.position = Vector2(68, 181)
 	add_child(_spectator_switcher)
@@ -110,14 +148,18 @@ func _ready() -> void:
 	_spectator_switcher.player_selected.connect(_select_spectator_player)
 	for seat in [_top_seat, _left_seat, _right_seat, _bottom_seat]:
 		seat.view_requested.connect(_select_spectator_player)
+		seat.ability_target_requested.connect(_on_seat_target_requested)
 	$PracticeCompanion.set_body_font(_phase_controls.score_font)
 	_phase_controls.hand_reordered_manually.connect($PracticeCompanion.refresh_bubble)
 	_phase_controls.hand_card_flipped.connect(func(_card: StringName, _half: int): $PracticeCompanion.refresh_bubble())
 	$Tutorial/Margin/Content/Body.add_theme_font_override("normal_font", _phase_controls.score_font)
+	$Tutorial/Margin/Content/Action.add_theme_font_override("normal_font", _phase_controls.score_font)
 	$Tutorial/Margin/Content/Next.pressed.connect(func(): intent_requested.emit(&"tutorial_next", {}))
 	_configure_artwork()
 	_phase_instruction.add_theme_font_override("font", _phase_controls.score_font)
 	_discard_notice_title.add_theme_font_override("font", _phase_controls.score_font)
+	$ZettyNotice/Message.add_theme_font_override("font", _phase_controls.score_font)
+	_zetty_notice_timer.timeout.connect(_zetty_notice.hide)
 	_timer.add_theme_font_override("font", _phase_controls.score_font)
 	_card_audio.name = "CardInteractionAudio"
 	add_child(_card_audio)
@@ -127,13 +169,6 @@ func _ready() -> void:
 		sign.pulling.connect(_card_audio.play.bind(&"phase_chain_pull"))
 		sign.dropping.connect(_card_audio.play.bind(&"phase_chain_drop"))
 	_timer.countdown_tick.connect(func(_seconds_left: int): _card_audio.play(&"match_countdown"))
-	_table_targets.name = "TableAbilityTargets"
-	add_child(_table_targets)
-	# The lower semicircle overlaps the cockpit's bounds. Its hit polygon wins
-	# there only while the ability is asking for a board target.
-	move_child(_table_targets, _connection_overlay.get_index())
-	_table_targets.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_table_targets.target_requested.connect(_on_seat_target_requested)
 	_ability_focus.name = "AbilityFocus"
 	_ability_focus.z_index = 20
 	_ability_focus.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -146,12 +181,14 @@ func _ready() -> void:
 	_ability_effects.name = "AbilityEffects"
 	add_child(_ability_effects)
 	_ability_effects.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	for seat in [_top_seat, _left_seat, _right_seat]:
-		seat.ability_target_requested.connect(_on_seat_target_requested)
 	$RoundReveal/Content/HandName.add_theme_font_override("font", _phase_controls.score_font)
 	_rules = Rules.instantiate()
 	_rules.z_index = 40
 	add_child(_rules)
+	_rules.closed.connect(func():
+		if _model.get("tutorial", {}).get("open_help", false):
+			intent_requested.emit(&"tutorial_help_closed", {})
+	)
 	_field_details = AcceptDialog.new()
 	_field_details.dialog_autowrap = true
 	add_child(_field_details)
@@ -160,6 +197,8 @@ func _ready() -> void:
 	_field_details.add_child(_field_detail_text)
 	_active_effects.details_requested.connect(_show_field_details)
 	$MenuButton.pressed.connect(func():
+		if $ConfirmLeave.visible:
+			return
 		_cancel_ability_focus()
 		if _history_drawer.visible:
 			_toggle_history()
@@ -172,13 +211,16 @@ func _ready() -> void:
 	$HelpButton.pressed.connect(func():
 		_cancel_ability_focus()
 		_set_match_menu_open(false)
-		_rules.open()
+		_rules.open(1 if _model.get("tutorial", {}).get("open_help", false) else 0)
+		_refresh_tutorial()
 	)
 	$MatchMenu/Options/Settings.pressed.connect(func():
 		_set_match_menu_open(false)
 		settings_requested.emit()
 	)
 	$MatchMenu/Options/Leave.pressed.connect(func():
+		if not $MatchMenu.visible or $ConfirmLeave.visible:
+			return
 		_set_match_menu_open(false)
 		$ConfirmLeave.popup_centered()
 	)
@@ -223,12 +265,14 @@ func _ready() -> void:
 	_draw_animation.sound_requested.connect(_card_audio.play)
 	$RoundReveal.sound_requested.connect(_card_audio.play)
 	_ability_panel.ability_primed.connect(_on_ability_primed)
+	_ability_panel.self_target_requested.connect(_on_self_target_requested)
 	_ability_panel.ability_cancel_requested.connect(_cancel_ability_focus)
 	_ability_panel.ability_activated.connect(_on_ability_activated)
 	_ability_panel.discards_confirmed.connect(func(copy_ids: Array[String]):
 		_on_phase_intent_requested(&"choose_ability_discards", {"copy_ids": copy_ids})
 	)
 	_targeting_overlay.commit_requested.connect(_on_targeting_commit_requested)
+	_targeting_overlay.target_selected.connect(_card_audio.play.bind(&"target"))
 	_targeting_overlay.closed.connect(_on_targeting_closed)
 	_targeting_overlay.selection_changed.connect(_on_targeting_selection_changed)
 
@@ -354,11 +398,26 @@ func _render_match(model: Dictionary) -> void:
 		_cancel_draws()
 	var switched_view: bool = model.get("watching", false) and _model.get("private_player_id") != model.get("private_player_id")
 	var draws := {} if switched_view or entered_hand_play else _incoming_draws(model)
+	if bool(model.get("frozen", false)) and not bool(_model.get("frozen", false)):
+		_piano_keyboard.release_pointer()
+		_piano_keyboard.clear_notes()
+		_piano_audio.stop_all()
 	var origins: Array[Vector2] = []
 	if not draws.is_empty() and not _model.is_empty():
 		origins = _pile_origins()
 	_play_new_round_result(model)
 	_model = model.duplicate(true)
+	_piano_keyboard.set_player_seats(_model.get("players", []))
+	_card_audio.clown_mode = bool(_model.get("local_zetty_enabled", false))
+	_tomato_toggle.visible = (
+		not str(_model.get("private_player_id", "")).is_empty()
+		and not bool(_model.get("watching", false))
+		and not bool(_model.get("is_tutorial", false))
+	)
+	_piano_toggle.visible = _tomato_toggle.visible and int(_model.get("phase", -1)) < GameTypes.Phase.COMPLETE
+	_piano_keyboard.visible = _piano_toggle.visible and _piano_toggle.button_pressed
+	if not bool(_model.get("can_toggle_zetty", false)):
+		_zetty_key_index = 0
 	for card: Dictionary in draws.get("cards", []):
 		_phase_controls.set_draw_pending(StringName(card.card_id), true)
 	for ability: Dictionary in draws.get("abilities", []):
@@ -366,27 +425,34 @@ func _render_match(model: Dictionary) -> void:
 	_rules.render(_model)
 	_render_header()
 	_render_context_and_piles()
-	_active_effects.render(_model, _phase_controls.score_font)
 	_render_seats()
+	_render_active_effects()
 	_render_phase_controls()
 	$PracticeCompanion.render(_model, _phase_controls)
 	_render_abilities(entered_main_one)
 	_render_connection_state()
-	_render_tutorial()
 	$RoundReveal.render(_model)
+	$Tutorial.render_lesson(_model.get("tutorial", {}))
+	_refresh_tutorial()
+	_refresh_piano_input()
 	if not draws.is_empty():
 		_play_draws.call_deferred(draws, origins, _draw_generation)
 
 
-func _render_tutorial() -> void:
-	var lesson: Dictionary = _model.get("tutorial", {})
-	$Tutorial.visible = not lesson.is_empty()
-	if lesson.is_empty():
+func set_tutorial_paused(paused: bool) -> void:
+	_tutorial_paused = paused
+	_refresh_tutorial()
+	_refresh_piano_input()
+
+
+func _refresh_tutorial() -> void:
+	if not bool(_model.get("is_tutorial", false)):
 		return
-	$Tutorial/Margin/Content/Progress.text = "TUTORIAL  ·  %d / %d" % [lesson.step, lesson.total]
-	$Tutorial/Margin/Content/Title.text = lesson.title
-	GameIcons.write($Tutorial/Margin/Content/Body, lesson.body)
-	$Tutorial/Margin/Content/Next.visible = lesson.show_next
+	var paused: bool = (
+		_tutorial_paused or _connection_overlay.visible or _rules.visible or _field_details.visible
+		or $MatchMenu.visible or $ConfirmLeave.visible
+	)
+	$Tutorial.refresh(paused, _primed_copy_id, _active_copy_id, _target_step)
 
 
 func _play_new_round_result(model: Dictionary) -> void:
@@ -414,23 +480,62 @@ func set_draw_speed(speed: int) -> void:
 		_draw_animation.set_playback_speed(float(speed))
 
 
-func handle_match_hotkey(action: StringName, repeat: bool) -> bool:
-	if (
+func _match_modal_open() -> bool:
+	return (
 		_connection_overlay.visible or _rules.visible or _field_details.visible
 		or $MatchMenu.visible or $ConfirmLeave.visible or _targeting_overlay.visible
+	)
+
+
+func handle_zetty_key(event: InputEventKey) -> bool:
+	var focused := get_viewport().gui_get_focus_owner()
+	if (
+		not bool(_model.get("can_toggle_zetty", false)) or _match_modal_open()
+		or focused is LineEdit or focused is TextEdit
+		or event.ctrl_pressed or event.alt_pressed or event.meta_pressed
 	):
+		_zetty_key_index = 0
+		return false
+	if event.echo:
+		return false
+	var now := Time.get_ticks_msec()
+	if now - _zetty_last_key_msec > ZETTY_KEY_INTERVAL_MSEC:
+		_zetty_key_index = 0
+	if event.keycode != ZETTY_SECRET[_zetty_key_index]:
+		_zetty_key_index = 0
+		if event.keycode != ZETTY_SECRET[0]:
+			return false
+	_zetty_last_key_msec = now
+	_zetty_key_index += 1
+	if _zetty_key_index == ZETTY_SECRET.size():
+		_zetty_key_index = 0
+		intent_requested.emit(CommandKinds.TOGGLE_ZETTY, {})
+	return true
+
+
+func handle_match_hotkey(action: StringName, repeat: bool) -> bool:
+	if _match_modal_open():
 		return false
 	if repeat:
 		return true
 	match action:
 		GameplayPreferences.HOTKEY_READY:
+			var ready: Button = _phase_controls.get_node(
+				"StartControls/ReadyButton" if _model.get("phase") == GameTypes.Phase.START else "MainControls/ReadyButton"
+			)
+			if $Tutorial.visible and not $Tutorial.allows_click(ready):
+				return false
 			if _phase_controls.visible:
 				_phase_controls.trigger_ready_shortcut()
 		GameplayPreferences.HOTKEY_ABILITIES:
 			var toggle: Button = $AbilityPanel/ToggleButton
+			if $Tutorial.visible and not $Tutorial.allows_click(toggle):
+				return false
 			if toggle.is_visible_in_tree() and not toggle.disabled:
 				toggle.pressed.emit()
 		GameplayPreferences.HOTKEY_HISTORY:
+			if $Tutorial.visible and not $Tutorial.allows_click(_history_toggle):
+				return false
 			_toggle_history()
 	return true
 
@@ -447,9 +552,173 @@ func _set_match_menu_open(open: bool) -> void:
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
-	if $MatchMenu.visible and event.is_action_pressed(&"ui_cancel"):
+	if not event.is_action_pressed(&"ui_cancel"):
+		return
+	if $MatchMenu.visible:
 		_set_match_menu_open(false)
 		get_viewport().set_input_as_handled()
+	elif bool(_model.get("is_tutorial", false)) and not _tutorial_paused and not _match_modal_open():
+		_set_match_menu_open(true)
+		get_viewport().set_input_as_handled()
+
+
+func _input(event: InputEvent) -> void:
+	if not bool(_model.get("is_tutorial", false)):
+		return
+	if event is InputEventMouseButton:
+		_refresh_tutorial()
+		if $Tutorial.blocks_pointer(event):
+			get_viewport().set_input_as_handled()
+	elif event.is_action_pressed(&"ui_accept") and $Tutorial.visible:
+		var focused := get_viewport().gui_get_focus_owner()
+		if focused != null and not $Tutorial.allows_click(focused):
+			focused.release_focus()
+
+
+func _gui_input(event: InputEvent) -> void:
+	if (
+		not event is InputEventMouseButton or event.button_index != MOUSE_BUTTON_LEFT
+		or not event.pressed or not _tomato_toggle.visible or not _tomato_toggle.button_pressed
+		or _match_modal_open() or _ability_focus.visible or bool(_model.get("frozen", false))
+	):
+		return
+	var board := _tomato_board_rect()
+	var click := (event as InputEventMouseButton).position
+	if not board.has_point(click):
+		return
+	var hovered := get_viewport().gui_get_hovered_control()
+	if hovered is BaseButton or hovered is ScrollContainer:
+		return
+	var protected := _tomato_protected_rects()
+	if protected.any(func(region: Rect2): return region.has_point(click)):
+		return
+
+	var actor := str(_model.get("private_player_id", ""))
+	var board_uv := (click - board.position) / board.size
+	var payload := {"board_uv": [board_uv.x, board_uv.y], "target_player_id": "", "variant": randi_range(0, 1)}
+	var point := get_global_transform_with_canvas() * click
+	for seat: PlayerSeat in [_top_seat, _left_seat, _right_seat, _bottom_seat]:
+		var crop := seat.portrait_face_rect()
+		if not crop.has_point(point):
+			continue
+		var face_uv := seat.portrait_face_uv(point, crop)
+		payload.target_player_id = seat.player_id()
+		payload["face_uv"] = [face_uv.x, face_uv.y]
+		break
+	var tray := TableScenery.HAND_TRAY_RECT
+	var launch := Vector2(randf_range(tray.position.x, tray.end.x), TOMATO_LAUNCH_Y)
+	var view_scale := size / TableScenery.BASE
+	payload["flight_msec"] = _tomato_flight_msec(launch, click / view_scale)
+	_play_tomato(payload, actor, protected, launch * view_scale)
+	if not bool(_model.get("is_practice", false)):
+		intent_requested.emit(&"throw_tomato", payload)
+	accept_event()
+
+
+func present_tomato_event(payload: Dictionary) -> void:
+	var actor := str(payload.get("source_player_id", ""))
+	if actor == str(_model.get("private_player_id", "")) and not bool(_model.get("watching", false)):
+		return
+	_play_tomato(payload, actor, _tomato_protected_rects())
+
+
+func present_piano_note(payload: Dictionary) -> void:
+	if bool(_model.get("frozen", false)):
+		return
+	var source := StringName(payload.get("player_id", ""))
+	if String(source) == str(_model.get("private_player_id", "")) and not bool(_model.get("watching", false)):
+		return
+	_play_piano_note(source, int(payload.get("note", -1)), bool(payload.get("pressed", false)))
+
+
+func _on_piano_key(note: int, pressed: bool) -> void:
+	var source := StringName(_model.get("private_player_id", ""))
+	if source.is_empty() or not is_inside_tree():
+		return
+	_play_piano_note(source, note, pressed)
+	if not bool(_model.get("is_practice", false)):
+		intent_requested.emit(&"piano_note", {"note": note, "pressed": pressed})
+
+
+func _play_piano_note(source: StringName, note: int, pressed: bool) -> void:
+	if source.is_empty() or note < GameTypes.PIANO_NOTE_MIN or note > GameTypes.PIANO_NOTE_MAX:
+		return
+	var previous := _piano_keyboard.set_source_note(source, note if pressed else -1)
+	if pressed:
+		_piano_audio.press(source, note)
+	elif previous >= 0:
+		_piano_audio.release(source, previous)
+
+
+func _play_tomato(
+	payload: Dictionary, actor: String, protected: Array[Rect2], launch := Vector2.INF
+) -> void:
+	var board := _tomato_board_rect()
+	var board_uv: Array = payload.board_uv
+	var impact := board.position + board.size * Vector2(float(board_uv[0]), float(board_uv[1]))
+	var target := str(payload.target_player_id)
+	var target_seat := _tomato_seat(target)
+	var first_person := (
+		not target.is_empty() and target == str(_model.get("private_player_id", ""))
+		and not bool(_model.get("watching", false))
+	)
+	if payload.has("face_uv"):
+		var face_uv := Vector2(float(payload.face_uv[0]), float(payload.face_uv[1]))
+		if first_person:
+			var camera_size := TableScenery.BASE * minf(board.size.x / TableScenery.BASE.x, board.size.y / TableScenery.BASE.y)
+			impact = board.get_center() - camera_size * 0.5 + face_uv * camera_size
+		elif target_seat != null:
+			var crop := target_seat.portrait_face_rect()
+			if crop.has_area():
+				var screen_point := target_seat.portrait_face_point(face_uv, crop)
+				impact = get_global_transform_with_canvas().affine_inverse() * screen_point
+				impact = impact.clamp(board.position, board.end)
+	var source_seat := _tomato_seat(actor)
+	var direction: StringName = source_seat.seat_position if source_seat != null else &"bottom"
+	var show_flight := launch.is_finite() and not first_person
+	var flight_msec := int(payload.get("flight_msec", GameTypes.TOMATO_FLIGHT_DEFAULT_MSEC))
+	_tomato_effects.configure(board, protected)
+	_tomato_effects.throw_at(
+		launch if show_flight else impact, impact, float(TOMATO_SEAT_PAN.get(direction, 0.0)),
+		show_flight, first_person, int(payload.variant), direction, flight_msec
+	)
+
+
+static func _tomato_flight_msec(origin: Vector2, impact: Vector2) -> int:
+	var tray := TableScenery.HAND_TRAY_RECT
+	var shortest := TOMATO_LAUNCH_Y - TableScenery.SCORE_BAR_TOP
+	var longest := Vector2(maxf(tray.end.x, TableScenery.BASE.x - tray.position.x), TOMATO_LAUNCH_Y).length()
+	var fraction := clampf(inverse_lerp(shortest, longest, origin.distance_to(impact)), 0.0, 1.0)
+	return roundi(lerpf(GameTypes.TOMATO_FLIGHT_MIN_MSEC, GameTypes.TOMATO_FLIGHT_MAX_MSEC, fraction))
+
+
+func _tomato_seat(player_id: String) -> PlayerSeat:
+	if player_id.is_empty():
+		return null
+	for seat: PlayerSeat in [_top_seat, _left_seat, _right_seat, _bottom_seat]:
+		if seat.player_id() == player_id:
+			return seat
+	return null
+
+
+func _tomato_board_rect() -> Rect2:
+	return Rect2(Vector2.ZERO, Vector2(size.x, size.y * TableScenery.SCORE_BAR_TOP / TableScenery.BASE.y))
+
+
+func _tomato_protected_rects() -> Array[Rect2]:
+	var result: Array[Rect2] = []
+	var board := _tomato_board_rect()
+	var local := get_global_transform_with_canvas().affine_inverse()
+	# The field badges and center panels can show through the splat. Keep the actual reveal buttons clear.
+	var protected_controls := _tomato_protected_controls + [_spectator_switcher]
+	protected_controls.append_array($RoundReveal/Content/Navigation/Players.get_children())
+	for control: Control in protected_controls:
+		if not control.is_visible_in_tree():
+			continue
+		var region: Rect2 = (local * (control.get_global_transform_with_canvas() * Rect2(Vector2.ZERO, control.size))).intersection(board)
+		if region.has_area():
+			result.append(region)
+	return result
 
 
 func _incoming_draws(model: Dictionary) -> Dictionary:
@@ -555,6 +824,11 @@ func _process(_delta: float) -> void:
 		_update_timer(maxi(0, _timer_local_deadline_msec - Time.get_ticks_msec()))
 	if _ability_focus.visible:
 		_update_focus_regions()
+	_refresh_tutorial()
+	if _piano_toggle.visible:
+		_refresh_piano_input()
+	if _tomato_effects.has_active_throws():
+		_tomato_effects.configure(_tomato_board_rect(), _tomato_protected_rects())
 	_publish_view_changes()
 
 
@@ -604,6 +878,10 @@ func handle_command_result(
 			_clear_active_ability()
 	elif kind in [&"commit_manipulation", &"play_public_ability"]:
 		_ability_commit_pending = false
+		if kind == &"commit_manipulation":
+			if accepted:
+				_phase_controls.accept_manipulation_joker_choices(_pending_manipulation_jokers)
+			_pending_manipulation_jokers = []
 		if accepted:
 			_card_audio.play(&"play")
 			_clear_active_ability()
@@ -674,14 +952,26 @@ func _render_context_and_piles() -> void:
 
 func _show_field_details(field_name: String, rules: String) -> void:
 	_field_details.title = field_name
-	GameIcons.write(_field_detail_text, rules)
+	GameIcons.write(_field_detail_text, rules, HORIZONTAL_ALIGNMENT_LEFT, true)
 	_field_details.popup_centered(Vector2i(440, 150))
+
+
+func _render_active_effects() -> void:
+	var viewpoint := str(_model.get("private_player_id", ""))
+	var targets: Dictionary[ScrollContainer, String] = {_phase_controls.score_effects: viewpoint}
+	for seat: PlayerSeat in [_top_seat, _left_seat, _right_seat, _bottom_seat]:
+		var player_id := seat.player_id()
+		targets[seat.score_effects] = "" if player_id == viewpoint else player_id
+	_active_effects.render(_model, _phase_controls.score_font, targets)
 
 
 func _render_seats() -> void:
 	var active_players: Array = []
 	for player in _model.get("players", []):
-		if player is Dictionary and not bool(player.get("spectator", false)):
+		if (
+			player is Dictionary and bool(player.get("active", true))
+			and not bool(player.get("spectator", false)) and not bool(player.get("pending", false))
+		):
 			active_players.append(player)
 	active_players.sort_custom(func(a: Dictionary, b: Dictionary): return int(a.get("seat_index", 0)) < int(b.get("seat_index", 0)))
 	var private_id := str(_model.get("private_player_id", ""))
@@ -742,12 +1032,14 @@ func present_ability_events(events: Array) -> void:
 	)
 	_mark_sabotaged_hand(events)
 	for event in events:
-		if not event is Dictionary or StringName(event.get("kind", "")) != EventKinds.HAND_REPLENISHED:
-			continue
 		var payload: Dictionary = event.get("payload", {})
-		var automatic_halves := int(payload.get("automatic_halves", 0))
-		if automatic_halves > 0 and payload.get("player_id") == _model.get("private_player_id"):
-			_phase_controls.note_draw_timeout(int(payload.get("round_number", 0)), automatic_halves)
+		match StringName(event.get("kind", "")):
+			EventKinds.HAND_REPLENISHED:
+				var automatic_halves := int(payload.get("automatic_halves", 0))
+				if automatic_halves > 0 and payload.get("player_id") == _model.get("private_player_id"):
+					_phase_controls.note_draw_timeout(int(payload.get("round_number", 0)), automatic_halves)
+			EventKinds.ZETTY_TOGGLED:
+				_show_zetty_notice(payload)
 	var scenery: Control = $TableScenery
 	var view_scale := scenery.size / TableScenery.BASE
 	var transform := _ability_effects.get_global_transform().affine_inverse()
@@ -765,6 +1057,23 @@ func present_ability_events(events: Array) -> void:
 		seats
 	)
 	_ability_effects.present(events, _model)
+
+
+func _show_zetty_notice(payload: Dictionary) -> void:
+	var player_id := str(payload.get("player_id", ""))
+	for player: Dictionary in _model.get("players", []):
+		if str(player.get("player_id", "")) != player_id:
+			continue
+		var player_name := str(player.get("name", "Player"))
+		var enabled := bool(payload.get("enabled", false))
+		$ZettyNotice/Message.text = _zetty_notice_text(player_name, enabled)
+		_zetty_notice.show()
+		_zetty_notice_timer.start()
+		return
+
+
+func _zetty_notice_text(player_name: String, enabled: bool) -> String:
+	return "%s used a cheat code to %s Zetty." % [player_name, "summon" if enabled else "dismiss"]
 
 
 func _mark_sabotaged_hand(events: Array) -> void:
@@ -816,6 +1125,9 @@ func _position_cockpit() -> void:
 	$AbilityHistory.offset_left = view_bounds.position.x
 	_history_toggle.size = HISTORY_SCROLL_SIZE * ui_scale
 	_history_toggle.position = HISTORY_SCROLL_CENTER * view_scale - $AbilityHistory.position - _history_toggle.size * 0.5
+	_tomato_toggle.size = Vector2.ONE * 48.0 * ui_scale
+	_piano_toggle.size = _tomato_toggle.size
+	_align_tomato_toggle()
 	$MatchMenuDimmer.position = view_bounds.position
 	$MatchMenuDimmer.size = view_bounds.size
 	var table_light := get_global_transform() * (TableScenery.TABLE_RECT.get_center() * view_scale)
@@ -824,7 +1136,10 @@ func _position_cockpit() -> void:
 	var tray := TableScenery.HAND_TRAY_RECT
 	_phase_controls.position = Vector2(tray.position.x, TableScenery.SCORE_BAR_TOP) * view_scale
 	if _bottom_seat.hand_submitted() and not str(_model.get("private_player_id", "")).is_empty():
-		_position_submitted_portrait(_phase_controls.position.y, ui_scale)
+		var score_area_top: float = _phase_controls.position.y
+		if _phase_controls.score_effects.visible:
+			score_area_top += _phase_controls.score_effects.position.y * ui_scale
+		_position_submitted_portrait(score_area_top, ui_scale)
 	_phase_controls.scale = Vector2.ONE * ui_scale
 	_phase_controls.size = Vector2(tray.size.x * view_scale.x / ui_scale, 410)
 	_phase_controls.position_start_keypads()
@@ -838,6 +1153,34 @@ func _position_cockpit() -> void:
 	var drawer_position := (Vector2(drawer_left, drawer_top) - _ability_panel.position) / ui_scale
 	var drawer_size := Vector2(drawer_right - drawer_left, drawer_bottom - drawer_top) / ui_scale
 	_ability_panel.set_drawer_bounds(Rect2(drawer_position, drawer_size))
+	_position_right_portrait()
+
+
+func _align_tomato_toggle() -> void:
+	var right := _history_toggle.get_global_rect().end.x
+	var top := _suit_clock.get_global_rect().position.y
+	var top_right := get_global_transform().affine_inverse() * Vector2(right, top)
+	_tomato_toggle.position = top_right - Vector2(_tomato_toggle.size.x, 0.0)
+	var gap := PIANO_TOGGLE_GAP * _tomato_toggle.size.x / 48.0
+	_piano_toggle.position = _tomato_toggle.position - Vector2(_piano_toggle.size.x + gap, 0)
+
+
+func _update_tomato_toggle(enabled: bool) -> void:
+	_tomato_toggle.self_modulate = Color.WHITE if enabled else TOMATO_OFF_TINT
+	_tomato_toggle.accessibility_name = "Turn tomato mode %s" % ("off" if enabled else "on")
+
+
+func _update_piano_toggle(enabled: bool) -> void:
+	_piano_toggle.self_modulate = Color.WHITE if enabled else TOMATO_OFF_TINT
+	_piano_toggle.accessibility_name = "Close piano" if enabled else "Open piano"
+	_piano_keyboard.visible = enabled and _piano_toggle.visible
+
+
+func _refresh_piano_input() -> void:
+	var blocked := _tutorial_paused or _match_modal_open() or _ability_focus.visible or bool(_model.get("frozen", false))
+	_piano_toggle.disabled = blocked
+	_piano_keyboard.accepts_notes = not blocked
+	_piano_keyboard.mouse_filter = Control.MOUSE_FILTER_IGNORE if blocked else Control.MOUSE_FILTER_STOP
 
 
 func _position_submitted_portrait(score_bar_y: float, ui_scale: float) -> void:
@@ -886,12 +1229,12 @@ func _refresh_sort_buttons() -> void:
 	var arrow := "↑" if ascending else "↓"
 	var order := "low to high" if ascending else "high to low"
 	$SortControls/Rank.text = "RANK " + arrow
-	$SortControls/Rank.tooltip_text = "Top-half rank: " + order
+	$SortControls/Rank.accessibility_name = "Sort by top-half rank, %s" % order
 	for i in 3:
 		var button: Button = $SortControls.get_child(i)
 		button.set_pressed_no_signal(i == selected_sort)
 		button.text = arrow if i == selected_sort else "↕"
-		button.tooltip_text = "%s facing up · rank %s" % [_context_name(i), order]
+		button.accessibility_name = "Sort with %s facing up, rank %s" % [_context_name(i), order]
 
 
 func _render_abilities(entered_main_one: bool, refresh_history := true) -> void:
@@ -960,19 +1303,19 @@ func _render_ability_history() -> void:
 	var items: Dictionary[int, Array] = {}
 	for index in range(events.size() - 1, -1, -1):
 		var event: Dictionary = events[index]
-		var description := _history_description(event, player_names, catalog)
-		if description.is_empty():
+		var entry := _history_entry(event, player_names, catalog)
+		if entry.is_empty():
 			continue
 		var round_number := int(event.get("payload", {}).get("round_number", event.get("round_number", 0)))
 		var entries: Array = items.get_or_add(round_number, [])
-		entries.append(description)
+		entries.append(entry)
 	if items.is_empty():
 		for played: Dictionary in _model.get("recent_public_abilities", []):
 			var round_number := int(played.get("round_number", 0))
 			var entries: Array = items.get_or_add(round_number, [])
-			entries.append(_history_description({"kind": "public_ability_played", "payload": played}, {}, catalog))
+			entries.append(_history_entry({"kind": "public_ability_played", "payload": played}, {}, catalog))
 	if items.is_empty():
-		items[0] = ["No public plays yet."]
+		items[0] = [["No public plays yet."]]
 	if items == _history_items:
 		return
 	_history_items = items
@@ -988,23 +1331,45 @@ func _render_ability_history() -> void:
 		_history_rows.add_child(section)
 		if round_number > 0:
 			section.add_child(HSeparator.new())
-			var heading := Label.new()
+			var heading := _history_label(section.get_theme_font("font", "Label"), 22, [
+				_history_keyword("ROUND"), " ", _history_number(str(round_number)),
+			])
 			heading.name = "Heading"
-			heading.text = "ROUND %d" % round_number
-			heading.add_theme_color_override("font_color", Color("f4ca8b"))
-			heading.add_theme_font_size_override("font_size", 22)
 			section.add_child(heading)
-		for entry: String in items[round_number]:
-			if entry.begins_with("Clock moved to "):
-				var row := GameIcons.label(_phase_controls.score_font, 18, Color("edf2fa"))
-				section.add_child(row)
-				GameIcons.write(row, entry)
-			else:
-				var row := Label.new()
-				row.add_theme_font_override("font", _phase_controls.score_font)
-				row.text = entry
-				row.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-				section.add_child(row)
+		for entry: Array in items[round_number]:
+			section.add_child(_history_label(_phase_controls.score_font, 18, entry))
+
+
+func _history_label(font: Font, font_size: int, parts: Array) -> RichTextLabel:
+	var row := GameIcons.label(font, font_size, Color.WHITE)
+	var plain_text := ""
+	var has_icon := false
+	for part: Variant in parts:
+		if part is String:
+			row.add_text(part)
+			plain_text += part
+			continue
+		var text: String = part.text
+		var icon: Texture2D = part.get("icon")
+		plain_text += text
+		if icon != null:
+			row.add_image(icon, font_size, font_size)
+			has_icon = true
+		else:
+			row.push_color(part.color)
+			row.add_text(text)
+			row.pop()
+	if has_icon:
+		row.accessibility_name = plain_text
+	return row
+
+
+func _history_keyword(text: String) -> Dictionary:
+	return {"text": text, "color": GameIcons.RULE_EMPHASIS}
+
+
+func _history_number(text: String) -> Dictionary:
+	return {"text": text, "color": GameIcons.RULE_NUMBER_COLOR}
 
 
 func _toggle_history() -> void:
@@ -1012,45 +1377,64 @@ func _toggle_history() -> void:
 	if _history_drawer.visible:
 		_set_match_menu_open(false)
 	_history_toggle.set_pressed_no_signal(_history_drawer.visible)
-	_history_toggle.tooltip_text = "Close match history" if _history_drawer.visible else "Open match history"
 
 
-func _history_description(event: Dictionary, names: Dictionary, catalog: Dictionary) -> String:
+func _history_entry(event: Dictionary, names: Dictionary, catalog: Dictionary) -> Array:
 	var payload: Dictionary = event.get("payload", {})
 	var ability_id := str(payload.get("ability_id", "ability"))
 	var player_id := str(payload.get("player_id", ""))
 	var player_name := str(names.get(player_id, player_id))
 	match str(event.get("kind", "")):
+		"zetty_toggled":
+			var action := "summon" if bool(payload.get("enabled", false)) else "dismiss"
+			return [player_name, " used a ", _history_keyword("cheat code"), " to %s " % action, _history_keyword("Zetty"), "."]
 		"public_ability_played":
 			var source := str(payload.get("source_player_id", "?"))
 			var target := str(payload.get("target_player_id", ""))
 			var players := str(names.get(source, source))
 			if not target.is_empty():
 				players += " → %s" % str(names.get(target, target))
-			return "%s  ·  %s" % [_history_ability_name(ability_id, catalog), players]
+			return [_history_keyword(_history_ability_name(ability_id, catalog)), "  ·  ", players]
 		"field_expired":
-			return "%s expired" % _history_ability_name(ability_id, catalog)
+			return [_history_keyword(_history_ability_name(ability_id, catalog)), " ", _history_keyword("expired")]
 		"context_changed", "context_advanced":
-			return "Clock moved to %s" % _context_name(int(payload.get("context", 0)))
+			var context := int(payload.get("context", 0))
+			var context_part := _history_keyword(_context_name(context))
+			context_part["icon"] = GameIcons.context(context)
+			return [_history_keyword("Clock moved"), " to ", context_part]
 		"hand_revealed":
-			var revealed := "%s passed" % player_name
-			if not payload.get("cards", []).is_empty():
-				revealed = "%s revealed a hand worth %d provisional points" % [player_name, int(payload.get("provisional_score", 0))]
-			var manipulation_names: Array[String] = []
+			var revealed := [player_name, " "]
+			if payload.get("cards", []).is_empty():
+				revealed.append(_history_keyword("passed"))
+			else:
+				revealed.append_array([
+					_history_keyword("revealed a hand"), " worth ",
+					_history_number(str(int(payload.get("provisional_score", 0)))), " ",
+					_history_keyword("provisional points"),
+				])
+			var separator := "  ·  "
 			for id in payload.get("manipulation_ability_ids", []):
-				manipulation_names.append(_history_ability_name(str(id), catalog))
-			return revealed if manipulation_names.is_empty() else "%s  ·  %s" % [revealed, ", ".join(manipulation_names)]
+				revealed.append_array([separator, _history_keyword(_history_ability_name(str(id), catalog))])
+				separator = ", "
+			return revealed
 		"round_finalized":
 			var winner := str(payload.get("winner_id", ""))
-			var result := "Tied round" if winner.is_empty() else "%s wins" % str(names.get(winner, winner))
-			if not winner.is_empty() and payload.has("points_awarded"):
-				result += "  ·  +%d match points" % int(payload.points_awarded)
+			var result: Array
+			if winner.is_empty():
+				result = [_history_keyword("Tied round")]
+			else:
+				result = [str(names.get(winner, winner)), " ", _history_keyword("wins")]
+				if payload.has("points_awarded"):
+					result.append_array([
+						"  ·  ", _history_number("+%d" % int(payload.points_awarded)), " ", _history_keyword("match points"),
+					])
 			var scores: Dictionary = payload.get("scores", {})
-			var terms: Array[String] = []
+			var separator := "  ·  "
 			for id in scores:
-				terms.append("%s %d" % [str(names.get(id, id)), int(scores[id])])
-			return result if terms.is_empty() else "%s  ·  %s" % [result, ", ".join(terms)]
-	return ""
+				result.append_array([separator, str(names.get(id, id)), " ", _history_number(str(int(scores[id])))])
+				separator = ", "
+			return result
+	return []
 
 
 func _history_ability_name(id: String, catalog: Dictionary) -> String:
@@ -1106,8 +1490,8 @@ func _on_ability_activated(copy_id: StringName, ability: Dictionary) -> void:
 	_active_copy_id = copy_id
 	_active_ability = ability.duplicate(true)
 	_active_ability_phase = int(_model.get("phase", -1))
-	_ability_panel.set_activating_copy(copy_id)
 	var timing := int(ability.get("timing", -1))
+	_ability_panel.set_activating_copy(copy_id, timing == AbilityDefinition.Timing.HAND_SHAPE)
 	var workflow: Dictionary = ability.get("choice_schema", {})
 	if workflow.get("steps", []).is_empty():
 		_ability_commit_pending = true
@@ -1139,7 +1523,11 @@ func _on_targeting_commit_requested(choices: Dictionary) -> void:
 	var timing := int(_active_ability.get("timing", -1))
 	_ability_commit_pending = true
 	if timing == AbilityDefinition.Timing.HAND_MANIPULATION:
-		intent_requested.emit(&"commit_manipulation", {"choices": choices.duplicate(true)})
+		var payload := {"choices": choices.duplicate(true)}
+		_pending_manipulation_jokers = _phase_controls.manipulation_joker_choices(choices)
+		if not _pending_manipulation_jokers.is_empty():
+			payload["joker_choices"] = _pending_manipulation_jokers.duplicate(true)
+		intent_requested.emit(&"commit_manipulation", payload)
 	else:
 		intent_requested.emit(&"play_public_ability", {
 			"copy_id": str(_active_copy_id),
@@ -1207,8 +1595,12 @@ func _on_half_target_requested(card_id: StringName, half_index: int) -> void:
 
 func _on_seat_target_requested(player_id: String) -> void:
 	if _target_step == &"player" and _targeting_overlay.visible and player_id in _eligible_seats:
-		_card_audio.play(&"select")
 		_targeting_overlay.select_value(player_id)
+
+
+func _on_self_target_requested(copy_id: StringName) -> void:
+	if copy_id == _active_copy_id:
+		_on_seat_target_requested(str(_model.get("private_player_id", "")))
 
 
 func _cancel_ability_focus() -> void:
@@ -1269,20 +1661,33 @@ func _refresh_ability_focus() -> void:
 				eligible.append(target.player_id)
 			elif not selects_player and (_selected_seats.is_empty() or target.player_id in _selected_seats):
 				eligible.append(target.player_id)
-	var seats := {}
-	for seat in [_top_seat, _left_seat, _right_seat, _bottom_seat]:
+	for seat in [_top_seat, _left_seat, _right_seat]:
 		var player_id: String = seat.player_id()
-		seats[seat.seat_position] = player_id
-		var seat_eligible := timing == AbilityDefinition.Timing.SABOTAGE and player_id in eligible
-		seat.set_ability_target(seat_eligible, player_id in _selected_seats, selects_player)
-	_ability_panel.set_target_behind_drawer(selects_player and _right_seat.is_ability_target())
-	_table_targets.set_targets(
-		seats, eligible if timing == AbilityDefinition.Timing.HAND_SHAPE else [],
-		_selected_seats, selects_player
+		seat.set_ability_target(player_id in eligible, player_id in _selected_seats, selects_player)
+	_ability_panel.set_target_behind_drawer(
+		timing == AbilityDefinition.Timing.SABOTAGE and selects_player and _right_seat.is_ability_target()
 	)
+	_position_right_portrait()
 	_ability_focus.visible = has_focus or _ability_panel.discard_focus_rect().has_area()
 	if _ability_focus.visible:
 		_update_focus_regions()
+
+
+func _position_right_portrait() -> void:
+	var shift := 0.0
+	if (
+		int(_active_ability.get("timing", -1)) == AbilityDefinition.Timing.HAND_SHAPE
+		and _targeting_overlay.visible and _target_step == &"player" and _right_seat.is_ability_target()
+	):
+		# Keep the primed card in its slot while leaving room to click the portrait.
+		var drawer := _ability_panel.open_drawer_rect()
+		var portrait: Rect2 = _right_seat.ability_target_rect()
+		var scale_x: float = $TableLayer.get_global_transform().x.length()
+		portrait.position.x += _right_target_shift * scale_x
+		if drawer.intersects(portrait):
+			shift = (portrait.end.x - drawer.position.x) / scale_x + RIGHT_TARGET_DRAWER_GAP
+	_right_seat.position.x += _right_target_shift - shift
+	_right_target_shift = shift
 
 
 func _update_focus_regions() -> void:
@@ -1291,6 +1696,14 @@ func _update_focus_regions() -> void:
 	var ability := _focused_ability()
 	var copy_id := StringName(_model.get("watch_focus", _active_copy_id if not _active_copy_id.is_empty() else _primed_copy_id))
 	var regions: Array[Rect2] = [_ability_panel.ability_focus_rect(copy_id), _ability_panel.discard_focus_rect()]
+	if _model.get("is_tutorial", false):
+		var live_score: Control = _phase_controls.get_node("HandPlayControls/Preview")
+		if live_score.is_visible_in_tree():
+			regions.append(live_score.get_global_rect().grow(5.0))
+		if $RoundReveal.is_presenting_score():
+			regions.append($RoundReveal.get_global_rect().grow(5.0))
+		if _model.get("tutorial", {}).get("spotlight", &"") in [&"clock", &"suit_clock"]:
+			regions.append(_suit_clock.get_global_rect().grow(5.0))
 	match int(ability.get("timing", -1)):
 		AbilityDefinition.Timing.HAND_MANIPULATION:
 			regions.append(_phase_controls.hand_focus_rect())
@@ -1306,9 +1719,7 @@ func _update_focus_regions() -> void:
 				board.position * view_scale, board.size * view_scale
 			)
 			regions.append(scenery.get_global_transform() * bounds)
-		AbilityDefinition.Timing.HAND_SHAPE:
-			regions.append_array(_table_targets.target_rects())
-		AbilityDefinition.Timing.SABOTAGE:
+		AbilityDefinition.Timing.HAND_SHAPE, AbilityDefinition.Timing.SABOTAGE:
 			for seat in [_top_seat, _left_seat, _right_seat]:
 				if seat.is_ability_target():
 					regions.append(seat.ability_target_rect())

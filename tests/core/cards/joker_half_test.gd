@@ -10,7 +10,7 @@ const MatchConfig = preload("res://src/core/match/match_config.gd")
 const MatchState = preload("res://src/core/match/match_state.gd")
 
 
-func test_joker_has_origin_identity_without_effective_override() -> void:
+func test_joker_keeps_origin_identity_with_a_default_effective_face() -> void:
 	var joker := HalfCardState.new(
 		&"joker-a", GameTypes.Context.RISE, 0, HalfCardState.NO_SUIT,
 		GameTypes.HalfKind.JOKER
@@ -20,8 +20,9 @@ func test_joker_has_origin_identity_without_effective_override() -> void:
 	assert_eq(joker.base_context, GameTypes.Context.RISE)
 	assert_eq(joker.base_rank, 0)
 	assert_eq(joker.base_suit, HalfCardState.NO_SUIT)
-	assert_eq(joker.effective_rank(), 0)
-	assert_eq(joker.effective_suit(), HalfCardState.NO_SUIT)
+	assert_eq(joker.effective_context(), GameTypes.Context.FALL)
+	assert_eq(joker.effective_rank(), 1)
+	assert_eq(joker.effective_suit(), GameTypes.Suit.MOUNTAIN)
 
 
 func test_joker_is_eligible_in_every_context() -> void:

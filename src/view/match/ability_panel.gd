@@ -3,6 +3,7 @@ extends Control
 
 signal ability_activated(copy_id: StringName, ability: Dictionary)
 signal ability_primed(copy_id: StringName, ability: Dictionary)
+signal self_target_requested(copy_id: StringName)
 signal ability_cancel_requested
 signal interaction_sound(cue: StringName)
 signal discards_confirmed(copy_ids: Array[String])
@@ -31,6 +32,7 @@ var _target_behind_drawer := false
 var _input_locked := false
 var _focused_id: StringName
 var _activating_id: StringName
+var _active_card_targets_self := false
 var _pressed_id: StringName
 var _press_position := Vector2.ZERO
 var _grab_offset := Vector2.ZERO
@@ -40,6 +42,7 @@ var _kept_ids: Array[StringName] = []
 var _keep_limit := 0
 var _discarding := false
 var _discard_pending := false
+var _discard_error := ""
 var _expanded_before_discard := false
 
 @onready var _drawer: PanelContainer = $Drawer
@@ -84,7 +87,7 @@ func set_drawer_bounds(bounds: Rect2) -> void:
 func set_play_status(message: String) -> void:
 	_play_status.text = message
 	_play_status.visible = not message.is_empty()
-	_toggle.tooltip_text = message
+	_toggle.accessibility_description = message
 
 
 func render(abilities: Array, phase: int, catalog: Dictionary, input_locked: bool, required_discards := 0, watching := false) -> void:
@@ -188,6 +191,10 @@ func set_target_behind_drawer(behind_drawer: bool) -> void:
 	_update_toggle()
 
 
+func open_drawer_rect() -> Rect2:
+	return _drawer.get_global_rect() if _drawer.is_visible_in_tree() else Rect2()
+
+
 func legal_ability_ids() -> Array[StringName]:
 	return _legal_ids.duplicate()
 
@@ -256,7 +263,7 @@ func _set_all_details(enabled: bool) -> void:
 	if enabled and not _abilities.is_empty():
 		_expanded = true
 	_details_mode.icon = DETAILS_EYE_HIDDEN if enabled else DETAILS_EYE
-	_details_mode.tooltip_text = "Hide all ability descriptions" if enabled else "Show all ability descriptions"
+	_details_mode.accessibility_name = "Hide all ability descriptions" if enabled else "Show all ability descriptions"
 	_update_toggle()
 	_layout_cards()
 
@@ -268,14 +275,15 @@ func _shows_details(copy_id: StringName) -> bool:
 func _update_card_details(copy_id: StringName) -> void:
 	var card := _cards_by_id[copy_id]
 	var enabled := _shows_details(copy_id)
-	card.set_tray_details(enabled)
+	var instruction := ""
 	if _can_play(copy_id):
 		var steps: Array = _abilities[copy_id].get("choice_schema", {}).get("steps", [])
-		card.tooltip_text += "\nRight-click to choose targets." if not steps.is_empty() else "\nRight-click to prime, then left-click to play."
+		instruction = "Right-click to choose targets." if not steps.is_empty() else "Right-click to prime, then left-click to play."
+	card.set_tray_details(enabled, instruction)
 	var button: Button = card.get_node("Face/DetailsButton")
 	button.set_pressed_no_signal(enabled)
 	button.icon = DETAILS_EYE_HIDDEN if enabled else DETAILS_EYE
-	button.tooltip_text = "Hide ability description" if enabled else "Show ability description"
+	button.accessibility_name = "Hide ability description" if enabled else "Show ability description"
 	button.anchor_top = 0.0 if enabled else 0.5
 	button.anchor_bottom = button.anchor_top
 	button.offset_top = 5.0 if enabled else -18.0
@@ -307,10 +315,14 @@ func activate_ability(copy_id: StringName) -> void:
 
 
 func ability_focus_rect(copy_id: StringName) -> Rect2:
-	var card: Control = _cards_by_id.get(copy_id)
+	var card := ability_card_control(copy_id)
 	if card == null or not card.is_visible_in_tree():
 		return Rect2()
 	return card.get_global_rect().grow(7).intersection(_scroll.get_global_rect().grow(7))
+
+
+func ability_card_control(copy_id: StringName) -> Control:
+	return _cards_by_id.get(copy_id)
 
 
 func discard_focus_rect() -> Rect2:
@@ -321,11 +333,15 @@ func discard_keep_limit() -> int:
 	return _keep_limit
 
 
+func unkept_discard_options() -> Array[StringName]:
+	return _order.filter(func(copy_id: StringName): return copy_id not in _kept_ids)
+
+
 func discard_rejected(reason: StringName) -> void:
 	if not _discard_pending:
 		return
 	_discard_pending = false
-	_confirm_keep.tooltip_text = "Could not confirm: %s" % str(reason).replace("_", " ")
+	_discard_error = "Confirmation failed (%s)." % str(reason).replace("_", " ")
 	interaction_sound.emit(&"invalid")
 	_update_discard_controls()
 
@@ -344,7 +360,7 @@ func _set_discard_requirement(required: int) -> void:
 				_cards_by_id[copy_id].set_inventory_focused(false)
 		_kept_ids.clear()
 		_discard_pending = false
-		_confirm_keep.tooltip_text = ""
+		_discard_error = ""
 		_expanded = _expanded_before_discard
 	_kept_ids.assign(_kept_ids.filter(func(copy_id: StringName) -> bool: return _abilities.has(copy_id)))
 	if _kept_ids.size() > _keep_limit:
@@ -361,7 +377,8 @@ func _update_discard_controls() -> void:
 	_confirm_keep.text = "CONFIRM KEEP %d" % _keep_limit
 	if _discard_pending:
 		_confirm_keep.text = "CONFIRMING…"
-	elif not _confirm_keep.tooltip_text.is_empty():
+	elif not _discard_error.is_empty():
+		_discard_prompt.text += "\n" + _discard_error
 		_confirm_keep.text = "TRY CONFIRMING AGAIN"
 	for copy_id in _order:
 		var kept := copy_id in _kept_ids
@@ -382,7 +399,7 @@ func _toggle_keep(copy_id: StringName) -> void:
 	else:
 		interaction_sound.emit(&"invalid")
 		return
-	_confirm_keep.tooltip_text = ""
+	_discard_error = ""
 	interaction_sound.emit(&"select")
 	_update_discard_controls()
 
@@ -394,16 +411,17 @@ func _on_confirm_keep_pressed() -> void:
 	for copy_id in _order:
 		if copy_id not in _kept_ids:
 			discarded.append(str(copy_id))
-	_confirm_keep.tooltip_text = ""
+	_discard_error = ""
 	_discard_pending = true
 	_update_discard_controls()
 	discards_confirmed.emit(discarded)
 
 
-func set_activating_copy(copy_id: StringName) -> void:
+func set_activating_copy(copy_id: StringName, targets_self := false) -> void:
 	if _cards_by_id.has(_activating_id):
 		_cards_by_id[_activating_id].set_inventory_focused(_activating_id == _focused_id)
 	_activating_id = copy_id
+	_active_card_targets_self = targets_self
 	if _cards_by_id.has(copy_id):
 		_cards_by_id[copy_id].set_inventory_focused(true)
 
@@ -459,6 +477,9 @@ func _on_ability_gui_input(event: InputEvent, card: AbilityCard, copy_id: String
 		if event.button_index == MOUSE_BUTTON_RIGHT and copy_id == _activating_id:
 			card.accept_event()
 			ability_cancel_requested.emit()
+		elif event.button_index == MOUSE_BUTTON_LEFT and copy_id == _activating_id and _active_card_targets_self:
+			card.accept_event()
+			self_target_requested.emit(copy_id)
 		elif event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT]:
 			card.accept_event()
 			interaction_sound.emit(&"invalid")

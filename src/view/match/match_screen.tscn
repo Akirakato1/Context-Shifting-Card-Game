@@ -1,4 +1,4 @@
-[gd_scene load_steps=39 format=3]
+[gd_scene load_steps=49 format=3]
 
 [ext_resource type="Script" path="res://src/view/match/match_screen.gd" id="1_script"]
 [ext_resource type="PackedScene" path="res://src/view/match/player_seat.tscn" id="2_seat"]
@@ -32,6 +32,24 @@
 [ext_resource type="Texture2D" path="res://assets/artwork/board/history_scroll.png" id="31_history_art"]
 [ext_resource type="PackedScene" path="res://src/view/match/practice_companion.tscn" id="32_practice_companion"]
 [ext_resource type="Texture2D" path="res://assets/artwork/board/question_mark.png" id="33_help_icon"]
+[ext_resource type="Texture2D" path="res://assets/artwork/svg/tomato_placeholder.svg" id="34_tomato_icon"]
+[ext_resource type="Script" path="res://src/view/match/tomato_effects.gd" id="35_tomato_fx"]
+[ext_resource type="Script" path="res://src/view/match/tutorial_guide.gd" id="36_tutorial"]
+[ext_resource type="Script" path="res://src/view/match/piano_keyboard.gd" id="37_piano"]
+[ext_resource type="Texture2D" path="res://assets/artwork/piano_base.png" id="38_piano_case"]
+[ext_resource type="Texture2D" path="res://assets/artwork/piano_key_white.png" id="39_piano_white"]
+[ext_resource type="Texture2D" path="res://assets/artwork/piano_key_black.png" id="40_piano_black"]
+[ext_resource type="FontFile" path="res://assets/fonts/noto_music/NotoMusic-Regular.ttf" id="41_piano_symbols"]
+
+[sub_resource type="AtlasTexture" id="Atlas_piano_black"]
+atlas = ExtResource("40_piano_black")
+region = Rect2(8, 0, 183, 577)
+filter_clip = true
+
+[sub_resource type="FontVariation" id="Font_piano_symbols"]
+base_font = ExtResource("41_piano_symbols")
+spacing_top = -16
+spacing_bottom = -4
 
 [sub_resource type="ButtonGroup" id="ButtonGroup_sort"]
 
@@ -214,6 +232,7 @@ offset_top = 8.0
 offset_right = -42.0
 offset_bottom = 78.0
 grow_horizontal = 2
+mouse_filter = 2
 theme_override_constants/separation = 20
 
 [node name="Timer" type="Label" parent="Header"]
@@ -246,6 +265,7 @@ expand_mode = 1
 [node name="Spacer" type="Control" parent="Header"]
 layout_mode = 2
 size_flags_horizontal = 3
+mouse_filter = 2
 
 [node name="Spectators" type="Label" parent="Header"]
 layout_mode = 2
@@ -395,15 +415,71 @@ horizontal_alignment = 1
 layout_mode = 0
 table_cockpit = true
 
+[node name="TomatoEffects" type="Control" parent="."]
+z_index = 12
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+mouse_filter = 2
+script = ExtResource("35_tomato_fx")
+
+[node name="TomatoToggle" type="Button" parent="."]
+visible = false
+layout_mode = 0
+offset_right = 48.0
+offset_bottom = 48.0
+toggle_mode = true
+icon = ExtResource("34_tomato_icon")
+icon_alignment = 1
+expand_icon = true
+
+[node name="PianoToggle" type="Button" parent="."]
+visible = false
+layout_mode = 0
+offset_right = 48.0
+offset_bottom = 48.0
+focus_mode = 0
+theme_override_fonts/font = SubResource("Font_piano_symbols")
+theme_override_font_sizes/font_size = 30
+toggle_mode = true
+text = "♬"
+icon_alignment = 1
+expand_icon = true
+
+[node name="PianoKeyboard" type="Control" parent="."]
+visible = false
+accessibility_name = "Piano keyboard"
+layout_mode = 1
+anchor_top = 0.47
+anchor_right = 0.3046875
+anchor_bottom = 0.613
+offset_bottom = -4.0
+mouse_default_cursor_shape = 2
+script = ExtResource("37_piano")
+keyboard_texture = ExtResource("38_piano_case")
+white_key_texture = ExtResource("39_piano_white")
+black_key_texture = SubResource("Atlas_piano_black")
+
+[node name="TutorialSpotlight" type="ColorRect" parent="."]
+visible = false
+z_index = 110
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+mouse_filter = 2
+
 [node name="Tutorial" type="PanelContainer" parent="."]
 visible = false
-z_index = 4
+z_index = 111
 layout_mode = 0
 offset_left = 26.0
 offset_top = 176.0
 offset_right = 402.0
 mouse_filter = 2
 theme_override_styles/panel = ExtResource("10_panel")
+script = ExtResource("36_tutorial")
 
 [node name="Margin" type="MarginContainer" parent="Tutorial"]
 layout_mode = 2
@@ -436,6 +512,16 @@ fit_content = true
 scroll_active = false
 autowrap_mode = 3
 
+[node name="Action" type="RichTextLabel" parent="Tutorial/Margin/Content"]
+visible = false
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/default_color = Color(0.89, 0.93, 0.97, 1)
+theme_override_font_sizes/normal_font_size = 20
+fit_content = true
+scroll_active = false
+autowrap_mode = 3
+
 [node name="Next" type="Button" parent="Tutorial/Margin/Content"]
 custom_minimum_size = Vector2(0, 44)
 layout_mode = 2
@@ -459,7 +545,7 @@ theme_override_colors/icon_pressed_color = Color(1.26, 1.14, 0.84, 1)
 theme_override_constants/icon_max_width = 37
 toggle_mode = true
 flat = true
-tooltip_text = "Open match history"
+accessibility_name = "Match history"
 icon = ExtResource("31_history_art")
 icon_alignment = 1
 expand_icon = true
@@ -485,7 +571,7 @@ theme_override_constants/separation = 8
 
 [node name="Heading" type="Label" parent="AbilityHistory/Drawer/Margin/Layout"]
 layout_mode = 2
-theme_override_colors/font_color = Color(0.68, 0.86, 1, 1)
+theme_override_colors/font_color = Color(1, 1, 1, 1)
 text = "MATCH HISTORY"
 horizontal_alignment = 1
 
@@ -520,7 +606,6 @@ offset_right = 65.0
 offset_bottom = 67.0
 toggle_mode = true
 button_group = SubResource("ButtonGroup_sort")
-tooltip_text = "Sort to the left with Rise facing up"
 text = "Rise"
 flat = true
 
@@ -533,7 +618,6 @@ offset_right = 33.0
 offset_bottom = 67.0
 toggle_mode = true
 button_group = SubResource("ButtonGroup_sort")
-tooltip_text = "Sort to the left with Flourish facing up"
 text = "Flourish"
 flat = true
 
@@ -545,7 +629,6 @@ offset_left = -65.0
 offset_bottom = 67.0
 toggle_mode = true
 button_group = SubResource("ButtonGroup_sort")
-tooltip_text = "Sort to the left with Fall facing up"
 text = "Fall"
 flat = true
 
@@ -557,7 +640,6 @@ offset_left = -82.0
 offset_right = 82.0
 offset_top = 95.0
 offset_bottom = 156.0
-tooltip_text = "Top-half rank: low to high"
 text = "RANK ↑"
 
 [node name="RoundReveal" type="PanelContainer" parent="."]
@@ -697,6 +779,32 @@ horizontal_alignment = 1
 vertical_alignment = 1
 text = "Select 2 cards to keep"
 
+[node name="ZettyNotice" type="PanelContainer" parent="."]
+visible = false
+z_index = 23
+layout_mode = 1
+anchor_left = 0.5
+anchor_right = 0.5
+offset_left = -310.0
+offset_top = 16.0
+offset_right = 310.0
+offset_bottom = 58.0
+grow_horizontal = 2
+mouse_filter = 2
+theme_override_styles/panel = SubResource("Style_discard_notice")
+
+[node name="Message" type="Label" parent="ZettyNotice"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(1, 0.88, 0.65, 1)
+theme_override_font_sizes/font_size = 22
+horizontal_alignment = 1
+autowrap_mode = 2
+
+[node name="Timer" type="Timer" parent="ZettyNotice"]
+wait_time = 4.5
+one_shot = true
+
 [node name="MatchScore" type="PanelContainer" parent="."]
 layout_mode = 1
 anchor_top = 0.613
@@ -717,7 +825,6 @@ offset_left = 170.0
 offset_top = 12.0
 offset_right = 222.0
 offset_bottom = 64.0
-tooltip_text = "Rules & Cards"
 accessibility_name = "Rules & Cards"
 icon = SubResource("Atlas_help_icon")
 icon_alignment = 1
@@ -794,6 +901,9 @@ focus_previous = NodePath("../Settings")
 text = "LEAVE LOBBY"
 
 [node name="ConfirmLeave" type="ConfirmationDialog" parent="."]
+visible = false
+transient = true
+exclusive = true
 title = "Leave the match?"
 initial_position = 2
 dialog_text = "Leave this match and return to the main menu?"

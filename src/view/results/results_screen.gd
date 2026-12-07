@@ -6,9 +6,16 @@ signal return_to_lobby_requested(payload: Dictionary)
 signal menu_requested
 
 const MatchButtonArt := preload("res://src/view/match/match_button_art.gd")
+const GameTypes := preload("res://src/core/common/game_types.gd")
+const GameplayPreferences := preload("res://src/view/app/gameplay_preferences.gd")
+const SUMMARY_HALF_WIDTH := 540.0
+const SUMMARY_PADDING := 60.0
+const HINT_MARGIN := 12.0
 
 var _model: Dictionary = {}
 var _action_pending := false
+var _zetty_hint_revealed := false
+var gameplay_preferences: GameplayPreferences
 
 @onready var _title: Label = $Layout/Title
 @onready var _outcome: Label = $Layout/Eyebrow
@@ -20,17 +27,22 @@ var _action_pending := false
 @onready var _rematch: Button = $Layout/Actions/RematchButton
 @onready var _lobby: Button = $Layout/Actions/LobbyButton
 @onready var _menu: Button = $Layout/Actions/MenuButton
+@onready var _surface: Panel = $ResultsSurface
+@onready var _layout: VBoxContainer = $Layout
+@onready var _zetty = $ZettyHint
 
 
 func _ready() -> void:
 	for button: Button in [_menu, _lobby, _rematch]:
 		MatchButtonArt.skin(button, MatchButtonArt.ACTION)
+	resized.connect(_position_summary)
 
 
 func render(model: Dictionary) -> void:
 	_model = model.duplicate(true)
 	_action_pending = false
 	var reason := str(_model.get("end_reason", "victory_target"))
+	var tutorial := bool(_model.get("is_tutorial", false))
 	var winner_id := str(_model.get("winner_id", ""))
 	var winner := _player_by_id(winner_id)
 	var local_id := str(_model.get("private_player_id", ""))
@@ -46,6 +58,8 @@ func render(model: Dictionary) -> void:
 			_outcome.modulate = Color("ffb0a1")
 	_title.text = "%s WINS" % str(winner.get("name", winner_id)).to_upper() if not winner_id.is_empty() else "MATCH ENDED"
 	_summary.text = _summary_text(reason)
+	if tutorial and reason == "victory_target":
+		_summary.text += "\n\nChoose Practice from the Main Menu to play against bots. During Hand Play, click Zetty for a hint on what to play. Click again to see the moves."
 	_nil_note.visible = bool(_model.get("last_round_nil", false))
 	_nil_note.text = "The previous round was nil; no progress was awarded." if _nil_note.visible else ""
 	_render_standings()
@@ -54,7 +68,6 @@ func render(model: Dictionary) -> void:
 	var host := bool(_model.get("is_host", false))
 	var host_loss := reason == "host_disconnect"
 	var practice := bool(_model.get("is_practice", false))
-	var tutorial := bool(_model.get("is_tutorial", false))
 	_room.visible = not practice and not host_loss
 	_rematch.text = "Play Again" if practice else "Rematch"
 	if tutorial:
@@ -62,12 +75,34 @@ func render(model: Dictionary) -> void:
 	_rematch.visible = practice or (host and not host_loss)
 	_lobby.text = "Return to Practice" if practice else "Return to Lobby"
 	_lobby.visible = host and not host_loss and not tutorial
+	var waiting_for_host := not host and not host_loss and not practice
 	_menu.visible = true
+	_menu.text = "Leave Lobby" if waiting_for_host else "Main Menu"
 	_rematch.disabled = false
 	_lobby.disabled = false
-	_waiting.visible = not host and not host_loss and not practice
+	_waiting.visible = waiting_for_host
 	_waiting.modulate = Color.WHITE
-	_waiting.text = "Waiting for the host to start a rematch or return to the lobby…" if _waiting.visible else ""
+	_waiting.text = "You’ll automatically follow the host to the lobby or into a rematch." if waiting_for_host else ""
+	var hint_eligible := bool(_model.get("show_last_place_zetty_hint", false))
+	if hint_eligible and not _zetty_hint_revealed:
+		_zetty_hint_revealed = gameplay_preferences == null or gameplay_preferences.claim_last_place_zetty_hint()
+	_zetty.present(hint_eligible and _zetty_hint_revealed)
+	_position_summary()
+
+
+func _position_summary() -> void:
+	var left := -SUMMARY_HALF_WIDTH
+	var right := SUMMARY_HALF_WIDTH
+	if _zetty.visible:
+		var center := size.x * 0.5
+		left = maxf(left, _zetty.size.x + HINT_MARGIN * 2.0 - center)
+		right = minf(left + SUMMARY_HALF_WIDTH * 2.0, center - HINT_MARGIN)
+		_zetty.position = Vector2((left + center - _zetty.size.x) * 0.5, (size.y - _zetty.size.y) * 0.5)
+	_surface.offset_left = left
+	_surface.offset_right = right
+	_layout.custom_minimum_size.x = maxf(right - left - SUMMARY_PADDING * 2.0, 0.0)
+	_layout.offset_left = left + SUMMARY_PADDING
+	_layout.offset_right = right - SUMMARY_PADDING
 
 
 func show_error(message: String) -> void:
@@ -85,20 +120,22 @@ func _render_standings() -> void:
 		child.queue_free()
 	var players: Array = []
 	for player in _model.get("players", []):
-		if player is Dictionary and not bool(player.get("spectator", false)):
+		if player is Dictionary and not bool(player.get("spectator", false)) and not bool(player.get("pending", false)):
 			players.append(player)
-	var mode := int(_model.get("victory_mode", 0))
+	var is_round_win_race := int(_model.get("victory_mode", GameTypes.VictoryMode.SCORE_RACE)) == GameTypes.VictoryMode.ROUND_WIN_RACE
+	var stat := "round_wins" if is_round_win_race else "match_score"
 	players.sort_custom(func(a: Dictionary, b: Dictionary):
-		var left := int(a.get("round_wins", 0)) if mode == 1 else int(a.get("match_score", 0))
-		var right := int(b.get("round_wins", 0)) if mode == 1 else int(b.get("match_score", 0))
-		return left > right
+		return int(a.get(stat, 0)) > int(b.get(stat, 0))
 	)
 	for index in players.size():
 		var player: Dictionary = players[index]
+		var amount := int(player.get(stat, 0))
+		var unit := "round win" if is_round_win_race else "match point"
+		if amount != 1:
+			unit += "s"
 		var row := Label.new()
-		row.text = "%d   %s   ·   %d score   ·   %d round wins" % [
-			index + 1, str(player.get("name", player.get("player_id", "Player"))),
-			int(player.get("match_score", 0)), int(player.get("round_wins", 0)),
+		row.text = "%d   %s   ·   %d %s" % [
+			index + 1, str(player.get("name", player.get("player_id", "Player"))), amount, unit,
 		]
 		row.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		row.custom_minimum_size.y = 48

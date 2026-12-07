@@ -11,6 +11,8 @@ class FakeSocket extends RefCounted:
 	var connect_urls: Array[String] = []
 	var sent: Array[String] = []
 	var inbound: Array[PackedByteArray] = []
+	var close_code := -1
+	var close_reason := ""
 
 	func connect_to_url(url: String) -> Error:
 		connect_urls.append(url)
@@ -32,7 +34,9 @@ class FakeSocket extends RefCounted:
 	func get_packet() -> PackedByteArray:
 		return inbound.pop_front()
 
-	func close(_code: int = 1000, _reason: String = "") -> void:
+	func close(code: int = 1000, reason: String = "") -> void:
+		close_code = code
+		close_reason = reason
 		ready_state = 3
 
 	func open() -> void:
@@ -78,6 +82,24 @@ func test_socket_poll_supports_the_real_void_return_contract() -> void:
 	assert_eq(client.begin_host("ws://127.0.0.1:9"), OK)
 	client.poll()
 	assert_eq(client.state, SignalingClient.State.CONNECTING)
+
+
+func test_host_sends_an_authenticated_room_close() -> void:
+	var socket := FakeSocket.new()
+	_socket_queue.append(socket)
+	var client = _client()
+	assert_eq(client.begin_host("wss://signal.example"), OK)
+	socket.open()
+	client.poll()
+	socket.queue_message(_server("room_created", {"code": "AB3D5F", "host_token": "host-secret"}))
+	client.poll()
+	assert_true(client.has_method("close_room"), "The host must explicitly close its room")
+	if client.has_method("close_room"):
+		assert_eq(client.call("close_room"), OK)
+		assert_eq(_sent(socket, 1), {
+			"v": 1, "type": "close_room", "code": "AB3D5F", "host_token": "host-secret",
+		})
+		assert_eq(socket.ready_state, 1, "Keep signaling open for the server acknowledgement")
 
 
 func test_host_receives_code_approves_join_and_routes_signals() -> void:
@@ -188,6 +210,8 @@ func test_room_errors_host_close_and_timeout_have_bounded_failure_states() -> vo
 		client.poll()
 		assert_eq(failures, [server_error])
 		assert_eq(client.state, SignalingClient.State.FAILED)
+		assert_eq(socket.close_code, 4000, "Use a browser-valid application error code")
+		assert_eq(socket.close_reason, "signaling_failed")
 
 	var close_socket := FakeSocket.new()
 	_socket_queue.append(close_socket)
@@ -200,6 +224,8 @@ func test_room_errors_host_close_and_timeout_have_bounded_failure_states() -> vo
 	close_socket.queue_message(_server("room_closed", {"code": "AB3D5F"}))
 	close_client.poll()
 	assert_eq(close_failures, ["host_closed"])
+	assert_eq(close_socket.close_code, 1000, "The browser must accept an orderly room closure")
+	assert_eq(close_socket.close_reason, "room_closed")
 
 	var timeout_socket := FakeSocket.new()
 	_socket_queue.append(timeout_socket)
@@ -211,6 +237,50 @@ func test_room_errors_host_close_and_timeout_have_bounded_failure_states() -> vo
 	timeout_client.poll()
 	assert_eq(timeout_failures, ["signaling_timeout"])
 	assert_eq(timeout_socket.ready_state, 3)
+
+
+func test_default_websocket_budget_leaves_time_for_fallback_before_the_room_reply_deadline() -> void:
+	var socket := FakeSocket.new()
+	_socket_queue.append(socket)
+	var client := SignalingClient.new(Callable(self, "_make_socket"), Callable(self, "_now"))
+	var failures: Array[String] = []
+	client.failed.connect(func(reason): failures.append(reason))
+	assert_eq(client.begin_host("wss://signal.example"), OK)
+	_now_msec += 11_000
+	client.poll()
+	assert_eq(client.state, SignalingClient.State.CONNECTING)
+	assert_true(failures.is_empty())
+	socket.open()
+	client.poll()
+	assert_eq(client.state, SignalingClient.State.WAITING)
+	_now_msec += 10_001
+	client.poll()
+	assert_eq(failures, ["signaling_timeout"])
+	assert_eq(client.state, SignalingClient.State.FAILED)
+
+
+func test_join_can_time_out_after_the_room_service_acknowledges_the_request() -> void:
+	var socket := FakeSocket.new()
+	_socket_queue.append(socket)
+	var client = _client(50)
+	var failures: Array[String] = []
+	client.failed.connect(func(reason): failures.append(reason))
+	assert_eq(client.begin_join("wss://signal.example", "AB3D5F", "active"), OK)
+	socket.open()
+	client.poll()
+	_now_msec += 40
+	socket.queue_message(_server("join_pending", {
+		"code": "AB3D5F", "role": "active", "peer_id": "peer-1", "join_nonce": "nonce-1",
+	}))
+	client.poll()
+	_now_msec += 11
+	client.poll()
+	assert_eq(client.state, SignalingClient.State.WAITING)
+	assert_true(failures.is_empty())
+	_now_msec += 40
+	client.poll()
+	assert_eq(failures, ["signaling_timeout"])
+	assert_eq(socket.ready_state, 3)
 
 
 func test_reconnect_preserves_host_room_credentials() -> void:
@@ -393,7 +463,7 @@ func test_malformed_oversized_or_unpaired_ice_data_fails_the_signaling_client() 
 
 func _client(timeout_msec: int = 1000):
 	return SignalingClient.new(
-		Callable(self, "_make_socket"), Callable(self, "_now"), timeout_msec
+		Callable(self, "_make_socket"), Callable(self, "_now"), timeout_msec, timeout_msec
 	)
 
 

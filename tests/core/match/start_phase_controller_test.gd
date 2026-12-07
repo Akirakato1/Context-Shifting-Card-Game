@@ -169,6 +169,10 @@ func test_only_player_needing_replenishment_must_ready_before_main_one() -> void
 	assert_false(cannot_unready.accepted)
 	assert_eq(cannot_unready.error_code, &"no_replenishment_needed")
 	assert_true(state.players[&"two"].ready)
+	assert_true(controller.submit(GameCommand.new(
+		&"request-one", &"one", CommandKinds.SET_REPLENISHMENT_REQUEST,
+		{"request": {GameTypes.Context.RISE: 2}}
+	), 1075).accepted)
 	var result := controller.submit(GameCommand.new(
 		&"ready-one", &"one", CommandKinds.SET_READY, {"ready": true}
 	), 1100)
@@ -180,6 +184,45 @@ func test_only_player_needing_replenishment_must_ready_before_main_one() -> void
 	assert_false(state.players[&"two"].ready)
 	assert_true(_first_event(result.events, EventKinds.PHASE_CHANGED) != null)
 	assert_eq(state.players[&"one"].ability_hand.size(), 5)
+
+
+func test_draw_keeps_player_unready_until_all_twelve_halves_are_requested() -> void:
+	var state := MatchState.create(_config(GameTypes.InformationVisibility.PUBLIC), 16)
+	_set_up_second_round(state)
+	for index in 6:
+		_discard_one_full_card(state, &"one")
+	_discard_one_full_card(state, &"two")
+	var controller := MatchController.new(state)
+	assert_eq(state.players[&"one"].replenishment_needed, 6)
+
+	var stale_ready := controller.submit(GameCommand.new(
+		&"late-main-two-ready", &"one", CommandKinds.SET_READY, {"ready": true}
+	), 1000)
+	assert_false(stale_ready.accepted)
+	assert_eq(stale_ready.error_code, &"incomplete_replenishment_request")
+	assert_false(state.players[&"one"].ready)
+	assert_eq(state.phase, GameTypes.Phase.START)
+
+	assert_true(controller.submit(GameCommand.new(
+		&"partial-request", &"one", CommandKinds.SET_REPLENISHMENT_REQUEST,
+		{"request": {GameTypes.Context.RISE: 5}}
+	), 1100).accepted)
+	var partial_ready := controller.submit(GameCommand.new(
+		&"partial-ready", &"one", CommandKinds.SET_READY, {"ready": true}
+	), 1200)
+	assert_false(partial_ready.accepted)
+	assert_eq(partial_ready.error_code, &"incomplete_replenishment_request")
+	assert_false(state.players[&"one"].ready)
+
+	assert_true(controller.submit(GameCommand.new(
+		&"full-request", &"one", CommandKinds.SET_REPLENISHMENT_REQUEST,
+		{"request": {GameTypes.Context.RISE: 5, GameTypes.Context.FLOURISH: 5, GameTypes.Context.FALL: 2}}
+	), 1300).accepted)
+	assert_true(controller.submit(GameCommand.new(
+		&"ready-one", &"one", CommandKinds.SET_READY, {"ready": true}
+	), 1400).accepted)
+	assert_true(state.players[&"one"].ready)
+	assert_eq(state.phase, GameTypes.Phase.START)
 
 
 func _set_up_second_round(state: MatchState) -> void:

@@ -11,6 +11,9 @@ const NORMAL_HAND_NAMES := {
 	"three_kind": "Three of a Kind", "four_kind": "Four of a Kind",
 	"five_kind": "Five of a Kind", "six_kind": "Six of a Kind",
 }
+const CONTEXT_MODIFIER_CATEGORIES := {
+	"single_context": "1 Context", "two_context": "2 Contexts", "three_context": "3 Contexts",
+}
 const RISE_BIT := 1 << GameTypes.Context.RISE
 const FLOURISH_BIT := 1 << GameTypes.Context.FLOURISH
 const FALL_BIT := 1 << GameTypes.Context.FALL
@@ -39,6 +42,21 @@ static func context_definitions() -> Array[ContextHandDefinition]:
 static func default_catalog() -> Dictionary:
 	var config := MatchConfig.new([], [], 0, 1, 0, {}, 1, 1, 1, [], normal_definitions(), context_definitions())
 	return catalog_from_config(config.to_dict())
+
+
+static func decimal_text(value: Dictionary, default_numerator := 1) -> String:
+	var numerator := int(value.get("numerator", default_numerator))
+	var denominator := maxi(1, int(value.get("denominator", 1)))
+	return String.num(float(numerator) / denominator, 6).trim_suffix(".0")
+
+
+static func signed_decimal_text(value: Dictionary) -> String:
+	var decimal := decimal_text(value, 0)
+	return "+" + decimal if int(value.get("numerator", 0)) >= 0 else decimal
+
+
+static func modifier_category_name(id: String) -> String:
+	return CONTEXT_MODIFIER_CATEGORIES.get(id, id.capitalize())
 
 
 static func normal_display_name(id: String, rule := "", length := 0) -> String:

@@ -22,6 +22,11 @@ static func record(window: Window, mode: int, event: String, new_session := fals
 static func _snapshot(window: Window, mode: int, event: String) -> Dictionary:
 	var screen := window.current_screen
 	var logical_size := window.get_visible_rect().size
+	var selected_mode := "browser managed"
+	var requested_window := "browser viewport"
+	if not OS.has_feature("web"):
+		selected_mode = "fullscreen" if mode == DisplayPreferences.FULLSCREEN else "windowed"
+		requested_window = "display resolution" if mode == DisplayPreferences.FULLSCREEN else _dimensions(DisplayPreferences.window_size_for(mode))
 	# The Window's ViewportTexture size includes the stretch a second time.
 	var render_target := (logical_size * window.get_stretch_transform().get_scale()).round()
 	return {
@@ -34,8 +39,8 @@ static func _snapshot(window: Window, mode: int, event: String) -> Dictionary:
 		"renderer": RenderingServer.get_current_rendering_method(),
 		"render_driver": RenderingServer.get_current_rendering_driver_name(),
 		"graphics_adapter": RenderingServer.get_video_adapter_name(),
-		"selected_mode": "fullscreen" if mode == DisplayPreferences.FULLSCREEN else "windowed",
-		"requested_window_px": "display resolution" if mode == DisplayPreferences.FULLSCREEN else _dimensions(DisplayPreferences.window_size_for(mode)),
+		"selected_mode": selected_mode,
+		"requested_window_px": requested_window,
 		"actual_window_mode": ["windowed", "minimized", "maximized", "fullscreen", "exclusive fullscreen"][window.mode],
 		"native_window_px": _dimensions(DisplayServer.window_get_size(window.get_window_id())),
 		"godot_window_px": _dimensions(window.size),

@@ -10,6 +10,7 @@ const CardFactory = preload("res://src/core/cards/card_factory.gd")
 const AbilityDefinition = preload("res://src/core/abilities/ability_definition.gd")
 const AbilityState = preload("res://src/core/abilities/ability_state.gd")
 const AbilityDeckState = preload("res://src/core/abilities/ability_deck_state.gd")
+const FieldEffectResolver = preload("res://src/core/abilities/field_effect_resolver.gd")
 const MatchConfig = preload("res://src/core/match/match_config.gd")
 const PlayerState = preload("res://src/core/match/player_state.gd")
 const Rational = preload("res://src/core/common/rational.gd")
@@ -66,7 +67,7 @@ static func create(match_config: MatchConfig, match_seed: int, allow_single_play
 		var player_id := state.seat_order[index]
 		var player := PlayerState.new(player_id, index)
 		player.hand = CardFactory.build_opening_hand(
-			state.piles, state.rng, state.allocate_card_id
+			state.piles, state.rng, state.allocate_card_id, state.active_context
 		)
 		player.ability_hand = state.ability_deck.draw(
 			player_id, state.ability_deck.starting_hand_size, state.rng
@@ -120,6 +121,17 @@ func deal_start_abilities() -> Dictionary:
 		player.ability_hand.append_array(drawn)
 		drawn_by_player[player_id] = drawn
 	return drawn_by_player
+
+
+func refresh_joker_defaults() -> void:
+	var contexts := FieldEffectResolver.active_contexts(active_context, ability_deck.active_fields())
+	for player_id in seat_order:
+		var player: PlayerState = players[player_id]
+		if not player.active or player.pending:
+			continue
+		for card: FullCardState in player.hand:
+			card.first.refresh_joker_default(active_context, contexts)
+			card.second.refresh_joker_default(active_context, contexts)
 
 
 func resolve_round(final_scores: Dictionary) -> StringName:
@@ -235,7 +247,7 @@ func to_dict() -> Dictionary:
 			submitted_faces.append(_serialize_face(face))
 		serialized_players.append({
 			"player_id": str(player.player_id), "seat_index": player.seat_index,
-			"avatar_id": player.avatar_id,
+			"avatar_id": player.avatar_id, "zetty_enabled": player.zetty_enabled,
 			"spectator": player.spectator, "active": player.active, "pending": player.pending,
 			"connected": player.connected, "ready": player.ready, "hand": serialized_hand,
 			"ability_hand": ability_ids, "match_score": player.match_score,
@@ -311,6 +323,7 @@ static func from_dict(data: Dictionary) -> MatchState:
 	state.seed = data.seed
 	state.rng = RandomSource.new(state.seed)
 	state.rng.restore_state_token(data.rng_state)
+	state.active_context = data.active_context
 	for context_key: String in data.piles:
 		var context := int(context_key)
 		var pile_data: Dictionary = data.piles[context_key]
@@ -330,7 +343,9 @@ static func from_dict(data: Dictionary) -> MatchState:
 		player.connected = player_data.connected
 		player.ready = player_data.ready
 		for card_data: Dictionary in player_data.hand:
-			player.hand.append(state._deserialize_full_card(card_data))
+			var card := state._deserialize_full_card(card_data)
+			card.initialize_joker_contexts(state.active_context)
+			player.hand.append(card)
 		for copy_id: String in player_data.ability_hand:
 			player.ability_hand.append(state.ability_deck.card_by_id(StringName(copy_id)))
 		player.match_score = player_data.match_score
@@ -347,6 +362,7 @@ static func from_dict(data: Dictionary) -> MatchState:
 		player.abilities_disabled = player_data.get("abilities_disabled", false)
 		var avatar := GameTypes.canonical_avatar_id(str(player_data.get("avatar_id", "")))
 		player.avatar_id = avatar if avatar in GameTypes.AVATAR_IDS else ""
+		player.zetty_enabled = bool(player_data.get("zetty_enabled", false))
 		for raw_selection: Dictionary in player_data.get("staged_submission", []):
 			var selection: Dictionary = raw_selection.duplicate(true)
 			if not selection.has("joker_choices"):
@@ -384,7 +400,6 @@ static func from_dict(data: Dictionary) -> MatchState:
 		player.reconnect_token = player_data.get("reconnect_token", "")
 		state.players[player.player_id] = player
 	state.round_number = data.round_number
-	state.active_context = data.active_context
 	state.context_direction = data.context_direction
 	state.phase = data.phase
 	state.winner_id = StringName(data.winner_id)
@@ -416,6 +431,7 @@ static func from_dict(data: Dictionary) -> MatchState:
 	state.public_history.assign(data.get("public_history", []).duplicate(true))
 	while state.public_history.size() > PUBLIC_HISTORY_LIMIT:
 		state.public_history.pop_front()
+	state.refresh_joker_defaults()
 	return state
 
 
@@ -620,8 +636,9 @@ func _serialize_half(card: HalfCardState) -> Dictionary:
 	}
 	if card.joker_override:
 		data["joker_override"] = true
-	if card.is_joker() and card.joker_suit != HalfCardState.NO_SUIT:
+	if card.is_joker() and card.joker_context != HalfCardState.NO_OVERRIDE:
 		data["joker_context"] = card.joker_context
+	if card.is_joker() and card.joker_suit != HalfCardState.NO_SUIT:
 		data["joker_suit"] = card.joker_suit
 		data["joker_rank"] = card.joker_rank
 	return data
@@ -646,13 +663,16 @@ func _deserialize_half(data: Dictionary) -> HalfCardState:
 	)
 	if data.get("joker_override", false):
 		card.make_joker()
-	elif (
+	elif not card.is_joker() and (
 		data.effective_context != data.base_context or data.effective_rank != data.base_rank
 		or data.effective_suit != data.base_suit
 	):
 		card.apply_overrides(data.effective_context, data.effective_rank, data.effective_suit)
-	if card.is_joker() and data.has("joker_context") and data.has("joker_suit"):
-		card.set_joker_choice(data.joker_context, data.joker_suit, data.get("joker_rank", 0))
+	if card.is_joker() and data.has("joker_context"):
+		if data.has("joker_suit"):
+			card.set_joker_choice(data.joker_context, data.joker_suit, data.get("joker_rank", 0))
+		else:
+			card.initialize_joker_context(data.joker_context)
 	return card
 
 

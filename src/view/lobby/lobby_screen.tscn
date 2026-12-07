@@ -111,7 +111,7 @@ visible = false
 custom_minimum_size = Vector2(112, 40)
 layout_mode = 2
 theme_override_font_sizes/font_size = 21
-tooltip_text = "Add a computer-controlled opponent"
+accessibility_description = "Add a computer-controlled opponent"
 text = "Add Bot"
 
 [node name="Counts" type="Label" parent="Layout/Body/Roster"]
@@ -187,7 +187,7 @@ text = "Phase timers"
 [node name="NoTimeLimit" type="CheckButton" parent="Layout/Body/Settings"]
 layout_mode = 2
 theme_override_font_sizes/font_size = 22
-tooltip_text = "Players advance each phase by readying, submitting a hand, or finishing discards."
+accessibility_description = "Players advance each phase by readying, submitting a hand, or finishing discards."
 text = "No Time Limit"
 
 [node name="StartTimerLabel" type="Label" parent="Layout/Body/Settings"]

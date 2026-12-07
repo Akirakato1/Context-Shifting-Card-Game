@@ -16,6 +16,7 @@ const GameProtocol = preload("res://src/network/game_protocol.gd")
 const HostNetworkSession = preload("res://src/network/host_network_session.gd")
 const ClientNetworkSession = preload("res://src/network/client_network_session.gd")
 const FakePeerTransport = preload("res://tests/network/fake_peer_transport.gd")
+const SpectatorView = preload("res://src/core/match/spectator_view.gd")
 
 var _now_msec := 100
 
@@ -87,6 +88,240 @@ func test_clients_cannot_author_events_or_snapshots() -> void:
 		assert_eq(transport.closed, [{
 			"peer_id": "peer-one", "reason": "protocol_violation",
 		}])
+
+
+func test_tomato_reaches_host_opponent_and_spectator_without_snapshots_or_sequences() -> void:
+	var state := MatchState.create(_config(), 85)
+	var controller := MatchController.new(state)
+	controller.begin_match(_now())
+	var host_transport := FakePeerTransport.new()
+	var guest_transport := FakePeerTransport.new()
+	var host: HostNetworkSession = _host(controller, host_transport)
+	var guest := ClientNetworkSession.new(guest_transport, "host", "match-1", &"one")
+	assert_eq(host.register_peer("peer-one", &"one", GameTypes.RecipientRole.ACTIVE_PLAYER), OK)
+	assert_eq(host.register_peer("peer-two", &"two", GameTypes.RecipientRole.ACTIVE_PLAYER), OK)
+	assert_eq(host.register_peer("peer-watch", &"watcher", GameTypes.RecipientRole.SPECTATOR), OK)
+	var history := state.public_history.duplicate(true)
+	var payload := {
+		"board_uv": [0.25, 0.75], "target_player_id": "two", "face_uv": [0.5, 0.5],
+		"variant": 1, "flight_msec": 431,
+	}
+	var received := []
+	var local_received := []
+	var view_updates := []
+	guest.latest_snapshot = {"spectator_views": {}}
+	host.tomato_thrown.connect(func(event: Dictionary): local_received.append(event))
+	guest.tomato_thrown.connect(func(event: Dictionary): received.append(event))
+	guest.spectator_views_received.connect(func(views: Dictionary): view_updates.append(views))
+
+	assert_eq(guest.send_tomato(payload), OK)
+	assert_eq(guest_transport.sent.size(), 1)
+	var request := _decoded_for(guest_transport, "host")[0] as Dictionary
+	assert_eq(request.kind, "view_update")
+	assert_eq(request.payload, {"tomato_throw": payload})
+	assert_eq(SpectatorView.from_player(state, &"one", request.payload), {}, "Legacy hosts ignore the request.")
+	host_transport.inject_message("peer-one", guest_transport.sent[0].bytes)
+	var expected := payload.duplicate()
+	expected["source_player_id"] = "one"
+	for id in ["peer-one", "peer-two", "peer-watch"]:
+		var messages := _decoded_for(host_transport, id)
+		assert_eq(messages.map(func(message): return message.kind), ["view_update"])
+		if not messages.is_empty():
+			assert_eq(messages[0].payload, {"views": {}, "tomato_thrown": expected})
+	assert_eq(local_received, [expected])
+	for entry in host_transport.sent:
+		if entry.peer_id == "peer-one":
+			guest_transport.inject_message("host", entry.bytes)
+	assert_eq(received, [expected])
+	assert_eq(view_updates, [], "New clients keep a tomato out of normal spectator updates.")
+	assert_eq(guest.expected_sequence, 1)
+	assert_eq(guest.latest_snapshot, {"spectator_views": {}})
+	assert_eq(state.public_history, history)
+	host_transport.clear_sent()
+	host.throw_tomato(&"two", {"board_uv": [0.1, 0.9], "target_player_id": "", "variant": 0})
+	assert_eq(_decoded_for(host_transport, "peer-one").map(func(message): return message.kind), ["view_update"])
+	assert_eq(local_received[-1].source_player_id, "two")
+
+
+func test_host_rejects_tomato_throws_from_ineligible_sources_or_invalid_coordinates() -> void:
+	var state := MatchState.create(_config(), 86)
+	state.config.match_started = false
+	var controller := MatchController.new(state)
+	var transport := FakePeerTransport.new()
+	var host: HostNetworkSession = _host(controller, transport)
+	host.register_peer("peer-one", &"one", GameTypes.RecipientRole.ACTIVE_PLAYER)
+	host.register_peer("peer-two", &"two", GameTypes.RecipientRole.ACTIVE_PLAYER)
+	host.register_peer("peer-watch", &"watcher", GameTypes.RecipientRole.SPECTATOR)
+	var miss := {"board_uv": [0.25, 0.75], "target_player_id": "", "variant": 0}
+	var before_start := _encode_tomato_request("pre", "one", miss)
+	assert_false(before_start.is_empty())
+	if before_start.is_empty():
+		return
+	transport.inject_message("peer-one", before_start)
+	assert_eq(transport.sent, [])
+	controller.begin_match(_now())
+	for invalid in [
+		miss.merged({"board_uv": [0.25, 1.01]}, true),
+		miss.merged({"board_uv": [true, 0.5]}, true),
+		miss.merged({"board_uv": [0.25]}, true),
+		miss.merged({"face_uv": [0.25, 0.75]}),
+		miss.merged({"source_player_id": "two"}),
+		miss.merged({"variant": 2}, true),
+		miss.merged({"flight_msec": 199}),
+		miss.merged({"flight_msec": 801}),
+		miss.merged({"flight_msec": "500"}),
+		miss.merged({"target_player_id": "watcher", "face_uv": [0.4, 0.5]}, true),
+		miss.merged({"target_player_id": "two"}, true),
+	]:
+		transport.inject_message("peer-one", _encode_tomato_request("bad", "one", invalid))
+	transport.inject_message("peer-one", _encode_tomato_request("spoof", "two", miss))
+	transport.inject_message("peer-watch", _encode_tomato_request("watch", "watcher", miss))
+	state.players[&"one"].connected = false
+	transport.inject_message("peer-one", _encode_tomato_request("offline", "one", miss))
+	state.players[&"one"].connected = true
+	state.players[&"two"].pending = true
+	var hit := miss.merged({"target_player_id": "two", "face_uv": [0.25, 0.5]}, true)
+	transport.inject_message("peer-one", _encode_tomato_request("pending", "one", hit))
+	assert_eq(transport.sent, [])
+	for key in ["tomato_throw", "tomato_thrown"]:
+		transport.inject_message("peer-one", GameProtocol.encode(_envelope("view_update", "mixed", "one", {
+			"round_number": state.round_number, "phase": state.phase, key: miss,
+		})))
+	assert_eq(host._live_views, {}, "A malformed or misdirected cosmetic packet cannot overwrite a spectator view.")
+	assert_eq(transport.sent, [])
+	transport.send_error = ERR_BUSY
+	transport.inject_message("peer-one", _encode_tomato_request("blocked", "one", miss))
+	assert_eq(transport.closed, [])
+	transport.send_error = OK
+	host.poll()
+	assert_eq(transport.sent, [], "Cosmetic effects are not queued behind game traffic.")
+	state.frozen = true
+	transport.inject_message("peer-one", _encode_tomato_request("frozen", "one", miss))
+	assert_eq(transport.sent, [])
+
+
+func test_piano_press_and_release_reach_active_players_and_spectators() -> void:
+	var state := MatchState.create(_config(), 89)
+	var controller := MatchController.new(state)
+	controller.begin_match(_now())
+	var host_transport := FakePeerTransport.new()
+	var guest_transport := FakePeerTransport.new()
+	var host: HostNetworkSession = _host(controller, host_transport)
+	var guest := ClientNetworkSession.new(guest_transport, "host", "match-1", &"one")
+	host.register_peer("peer-one", &"one", GameTypes.RecipientRole.ACTIVE_PLAYER)
+	host.register_peer("peer-two", &"two", GameTypes.RecipientRole.ACTIVE_PLAYER)
+	host.register_peer("peer-watch", &"watcher", GameTypes.RecipientRole.SPECTATOR)
+	var host_notes := []
+	var guest_notes := []
+	host.piano_note_changed.connect(func(event: Dictionary): host_notes.append(event))
+	guest.piano_note_changed.connect(func(event: Dictionary): guest_notes.append(event))
+
+	for pressed in [true, false]:
+		assert_eq(guest.send_piano_note({"note": 48, "pressed": pressed}), OK)
+		if not guest_transport.sent.is_empty():
+			host_transport.inject_message("peer-one", guest_transport.sent[-1].bytes)
+	for event in host_transport.sent:
+		if event.peer_id == "peer-one":
+			guest_transport.inject_message("host", event.bytes)
+
+	var expected := [
+		{"player_id": "one", "note": 48, "pressed": true},
+		{"player_id": "one", "note": 48, "pressed": false},
+	]
+	assert_eq(host_notes, expected)
+	assert_eq(guest_notes, expected)
+	for peer_id in ["peer-one", "peer-two", "peer-watch"]:
+		assert_eq(_decoded_for(host_transport, peer_id).map(func(message: Dictionary):
+			return message.payload.get("piano_note_changed")
+		), expected)
+	assert_eq(guest.expected_sequence, 1)
+
+
+func test_piano_retries_a_blocked_release_and_clears_notes_on_disconnect() -> void:
+	var state := MatchState.create(_config(), 90)
+	var controller := MatchController.new(state)
+	controller.begin_match(_now())
+	var transport := FakePeerTransport.new()
+	var host: HostNetworkSession = _host(controller, transport)
+	host.register_peer("peer-one", &"one", GameTypes.RecipientRole.ACTIVE_PLAYER)
+	host.register_peer("peer-two", &"two", GameTypes.RecipientRole.ACTIVE_PLAYER)
+	host.set_piano_note(&"one", {"note": 72, "pressed": true})
+	var peer_notes := func():
+		return _decoded_for(transport, "peer-two").map(func(message: Dictionary):
+			return message.payload.get("piano_note_changed")
+		).filter(func(event: Variant): return event is Dictionary)
+	assert_eq(peer_notes.call().size(), 1)
+
+	transport.send_error = ERR_BUSY
+	host.set_piano_note(&"one", {"note": 72, "pressed": false})
+	assert_eq(peer_notes.call().size(), 1)
+	transport.send_error = OK
+	host.poll()
+	assert_eq(peer_notes.call(), [
+		{"player_id": "one", "note": 72, "pressed": true},
+		{"player_id": "one", "note": 72, "pressed": false},
+	])
+
+	_now_msec += 50
+	host.set_piano_note(&"one", {"note": 60, "pressed": true})
+	transport.close_with_reason("peer-one", "disconnected")
+	assert_eq(peer_notes.call()[-1], {"player_id": "one", "note": 60, "pressed": false})
+	assert_true(host._piano_notes.is_empty())
+
+
+func test_rapid_piano_key_changes_keep_the_latest_held_note() -> void:
+	var state := MatchState.create(_config(), 91)
+	var controller := MatchController.new(state)
+	controller.begin_match(_now())
+	var host_transport := FakePeerTransport.new()
+	var guest_transport := FakePeerTransport.new()
+	var host: HostNetworkSession = _host(controller, host_transport)
+	var guest := ClientNetworkSession.new(guest_transport, "host", "match-1", &"one")
+	host.register_peer("peer-one", &"one", GameTypes.RecipientRole.ACTIVE_PLAYER)
+	host.register_peer("peer-two", &"two", GameTypes.RecipientRole.ACTIVE_PLAYER)
+	var send_note := func(note: int, pressed: bool) -> void:
+		assert_eq(guest.send_piano_note({"note": note, "pressed": pressed}), OK)
+		host_transport.inject_message("peer-one", guest_transport.sent[-1].bytes)
+	var peer_notes := func():
+		return _decoded_for(host_transport, "peer-two").map(func(message: Dictionary):
+			return message.payload.get("piano_note_changed")
+		).filter(func(event: Variant): return event is Dictionary)
+
+	send_note.call(48, true)
+	send_note.call(48, false)
+	send_note.call(50, true)
+	send_note.call(50, false)
+	send_note.call(52, true)
+	_now_msec += HostNetworkSession.PIANO_PRESS_INTERVAL_MSEC - 1
+	host.poll()
+	assert_eq(peer_notes.call().size(), 2)
+	_now_msec += 1
+	host.poll()
+	assert_eq(peer_notes.call(), [
+		{"player_id": "one", "note": 48, "pressed": true},
+		{"player_id": "one", "note": 48, "pressed": false},
+		{"player_id": "one", "note": 52, "pressed": true},
+	])
+
+	send_note.call(52, false)
+	send_note.call(53, true)
+	send_note.call(53, false)
+	_now_msec += HostNetworkSession.PIANO_PRESS_INTERVAL_MSEC
+	host.poll()
+	assert_eq(peer_notes.call().size(), 4)
+	assert_eq(peer_notes.call()[-1], {"player_id": "one", "note": 52, "pressed": false})
+
+	send_note.call(55, true)
+	send_note.call(55, false)
+	send_note.call(57, true)
+	state.frozen = true
+	host.publish_state_change()
+	state.frozen = false
+	_now_msec += HostNetworkSession.PIANO_PRESS_INTERVAL_MSEC
+	host.poll()
+	assert_eq(peer_notes.call().size(), 6, "The pending note must not start after the match resumes")
+	host.close()
+	guest.close()
 
 
 func test_guest_replenishment_request_round_trips_through_public_reveal_and_history() -> void:
@@ -362,7 +597,7 @@ func test_resolved_joker_reveal_is_sanitized_for_every_network_role() -> void:
 	for peer_id in ["peer-one", "peer-two", "peer-watch"]:
 		var reveal := _network_event(transport, peer_id, "hand_revealed", "one")
 		assert_eq(reveal.payload.cards[0].halves[0].context, GameTypes.Context.FALL)
-		assert_eq(reveal.payload.cards[0].halves[0].rank, 0)
+		assert_eq(reveal.payload.cards[0].halves[0].rank, 1)
 		assert_eq(reveal.payload.cards[0].halves[0].suit, GameTypes.Suit.SEA)
 		var encoded := JSON.stringify(reveal.payload.cards)
 		assert_false(encoded.contains("copy_id"))
@@ -449,6 +684,10 @@ func _event_envelope(sequence: int, kind: String) -> Dictionary:
 	return _envelope("event_batch", "event-%d" % sequence, "host", {
 		"sequence": sequence, "events": [{"kind": kind, "payload": {}}],
 	})
+
+
+func _encode_tomato_request(message_id: String, player_id: String, payload: Dictionary) -> PackedByteArray:
+	return GameProtocol.encode(_envelope("view_update", message_id, player_id, {"tomato_throw": payload}))
 
 
 func _envelope(

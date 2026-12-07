@@ -32,21 +32,20 @@ func test_high_card_is_one_card_but_result_retains_the_whole_submission() -> voi
 	assert_eq(_rank_total(result.submitted_faces), 20)
 
 
-func test_category_priority_beats_contained_categories_and_multiplier_size() -> void:
+func test_highest_base_multiplier_wins_and_category_priority_breaks_ties() -> void:
 	var definitions := _definitions()
-	definitions[1].multiplier = Rational.new(100, 1)
-	var result := NormalHandEvaluator.evaluate(_faces([4, 4, 4, 9, 9]), definitions)
+	var faces := _faces([4, 4, 4, 9, 9])
+	definitions[1].multiplier = Rational.new(11, 4)
+	var result := NormalHandEvaluator.evaluate(faces, definitions)
+	assert_eq(result.category_id, &"pair")
+	assert_true(result.multiplier.equals(Rational.new(11, 4)))
 
+	definitions[1].multiplier = Rational.new(5, 2)
+	result = NormalHandEvaluator.evaluate(faces, definitions)
 	assert_eq(result.category_id, &"full_house")
 	assert_eq(result.priority, 50)
 	assert_true(result.multiplier.equals(Rational.new(5, 2)))
 	assert_eq(result.matched_faces.size(), 5)
-
-	var post_classification_buff := ScoringTypes.FactorModifier.new(
-		&"card_hand", &"group", Rational.new(-1, 1), &"fixture_nerf", &"fixture_nerf"
-	)
-	assert_eq(post_classification_buff.factor_id, &"card_hand")
-	assert_eq(result.category_id, &"full_house", "later score effects must not reclassify")
 
 
 func test_fixed_subset_sizes_and_rule_specific_tie_breaks() -> void:

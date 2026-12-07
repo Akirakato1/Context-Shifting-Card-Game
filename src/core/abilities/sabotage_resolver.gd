@@ -29,7 +29,8 @@ static func apply(
 	definition,
 	player,
 	rng,
-	context_direction: int
+	context_direction: int,
+	active_context: int = GameTypes.Context.RISE
 ) -> Dictionary:
 	var effect: Dictionary = definition.effect_parameters
 	var operation := StringName(str(effect.operation))
@@ -52,7 +53,7 @@ static func apply(
 			player.abilities_disabled = true
 			return {"changed": true}
 		&"convert_to_jokers":
-			return _convert_to_jokers(player, int(effect.card_count), rng)
+			return _convert_to_jokers(player, int(effect.card_count), rng, active_context)
 	return {"changed": false}
 
 
@@ -60,14 +61,12 @@ static func _exchange_contexts(player, rng) -> Dictionary:
 	var cards := _pick_distinct_cards(player.hand, 2, rng)
 	var changed := false
 	for card in cards:
-		if card.first.is_joker() or card.second.is_joker():
-			continue
 		var first_context: int = card.first.effective_context()
 		var second_context: int = card.second.effective_context()
-		card.first.apply_overrides(
+		card.first.apply_effective_face(
 			second_context, card.first.effective_rank(), card.first.effective_suit()
 		)
-		card.second.apply_overrides(
+		card.second.apply_effective_face(
 			first_context, card.second.effective_rank(), card.second.effective_suit()
 		)
 		changed = changed or first_context != second_context
@@ -75,7 +74,7 @@ static func _exchange_contexts(player, rng) -> Dictionary:
 
 
 static func _randomize_half(player, rng, operation: StringName, effect: Dictionary) -> Dictionary:
-	var picked := _pick_normal_half(player.hand, rng)
+	var picked := _pick_half(player.hand, rng)
 	if picked.is_empty():
 		return {"changed": false, "no_eligible_half": true}
 	var half = picked.half
@@ -93,12 +92,12 @@ static func _randomize_half(player, rng, operation: StringName, effect: Dictiona
 	else:
 		var contexts: Array = effect.contexts
 		context = int(contexts[rng.pick_index(contexts.size())])
-	half.apply_overrides(context, rank, suit)
+	half.apply_effective_face(context, rank, suit)
 	return _half_result(picked, [old_context, old_rank, old_suit] != [context, rank, suit])
 
 
 static func _nudge_rank(player, rng, effect: Dictionary) -> Dictionary:
-	var picked := _pick_normal_half(player.hand, rng)
+	var picked := _pick_half(player.hand, rng)
 	if picked.is_empty():
 		return {"changed": false, "no_eligible_half": true}
 	var half = picked.half
@@ -107,18 +106,18 @@ static func _nudge_rank(player, rng, effect: Dictionary) -> Dictionary:
 	var minimum := int(effect.get("wrap_min", 1))
 	var maximum := int(effect.get("wrap_max", 10))
 	var rank := minimum + posmod(old_rank - minimum + direction, maximum - minimum + 1)
-	half.apply_overrides(half.effective_context(), rank, half.effective_suit())
+	half.apply_effective_face(half.effective_context(), rank, half.effective_suit())
 	return _half_result(picked, rank != old_rank)
 
 
 static func _nudge_context(player, rng, context_direction: int) -> Dictionary:
-	var picked := _pick_normal_half(player.hand, rng)
+	var picked := _pick_half(player.hand, rng)
 	if picked.is_empty():
 		return {"changed": false, "no_eligible_half": true}
 	var half = picked.half
 	var relative := -1 if rng.pick_index(2) == 0 else 1
 	var context := posmod(half.effective_context() + context_direction * relative, 3)
-	half.apply_overrides(context, half.effective_rank(), half.effective_suit())
+	half.apply_effective_face(context, half.effective_rank(), half.effective_suit())
 	return _half_result(picked, true)
 
 
@@ -149,21 +148,15 @@ static func _randomize_all_ranks(player, rng) -> Dictionary:
 	for card in player.hand:
 		var changed := false
 		for half in [card.first, card.second]:
-			if half.is_joker() and half.joker_rank == 0:
-				continue
 			var rank: int = rng.pick_index(10) + 1
-			if half.is_joker():
-				changed = changed or rank != half.joker_rank
-				half.set_joker_choice(half.joker_context, half.joker_suit, rank)
-			else:
-				changed = changed or rank != half.effective_rank()
-				half.apply_overrides(half.effective_context(), rank, half.effective_suit())
+			changed = changed or rank != half.effective_rank()
+			half.apply_effective_face(half.effective_context(), rank, half.effective_suit())
 		if changed:
 			changed_cards.append(str(card.card_id))
 	return {"changed": not changed_cards.is_empty(), "card_ids": changed_cards}
 
 
-static func _convert_to_jokers(player, count: int, rng) -> Dictionary:
+static func _convert_to_jokers(player, count: int, rng, active_context: int) -> Dictionary:
 	var eligible: Array = player.hand.filter(func(card):
 		return not (card.first.is_joker() and card.second.is_joker())
 	)
@@ -171,6 +164,7 @@ static func _convert_to_jokers(player, count: int, rng) -> Dictionary:
 	for card in cards:
 		card.first.make_joker()
 		card.second.make_joker()
+		card.initialize_joker_contexts(active_context)
 	return {"changed": not cards.is_empty(), "card_ids": cards.map(func(card): return str(card.card_id))}
 
 
@@ -182,14 +176,13 @@ static func _pick_distinct_cards(hand: Array, count: int, rng) -> Array:
 	return result
 
 
-static func _pick_normal_half(hand: Array, rng) -> Dictionary:
+static func _pick_half(hand: Array, rng) -> Dictionary:
 	var eligible: Array = []
 	for card in hand:
 		for half_index in range(2):
 			var half = card.half_at(half_index)
-			if not half.is_joker():
-				eligible.append({"card": card, "card_id": card.card_id,
-					"half_index": half_index, "half": half})
+			eligible.append({"card": card, "card_id": card.card_id,
+				"half_index": half_index, "half": half})
 	if eligible.is_empty():
 		return {}
 	return eligible[rng.pick_index(eligible.size())]

@@ -118,14 +118,14 @@ text = "Join Lobby"
 custom_minimum_size = Vector2(0, 56)
 layout_mode = 2
 theme_override_font_sizes/font_size = 24
-tooltip_text = "Set up a local match against bots"
+accessibility_description = "Set up a local match against bots"
 text = "Practice"
 
 [node name="TutorialButton" type="Button" parent="Content"]
 custom_minimum_size = Vector2(0, 56)
 layout_mode = 2
 theme_override_font_sizes/font_size = 24
-tooltip_text = "Learn the controls and rules in a guided match against Mika"
+accessibility_description = "Learn the controls and rules in a guided match against Mika"
 text = "Tutorial"
 
 [node name="SettingsButton" type="Button" parent="Content"]
@@ -166,7 +166,7 @@ theme_override_font_sizes/font_size = 24
 layout_mode = 2
 theme_override_constants/h_separation = 10
 theme_override_constants/v_separation = 10
-columns = 6
+columns = 7
 
 [node name="HostButton" type="Button" parent="Content"]
 custom_minimum_size = Vector2(0, 54)
@@ -221,9 +221,18 @@ theme_override_font_sizes/font_size = 22
 horizontal_alignment = 1
 autowrap_mode = 2
 
+[node name="CopyConnectionReport" type="Button" parent="Content"]
+visible = false
+custom_minimum_size = Vector2(280, 44)
+layout_mode = 2
+size_flags_horizontal = 4
+text = "Copy Connection Report"
+theme_override_font_sizes/font_size = 22
+
 [node name="CreditsButton" parent="." instance=ExtResource("7_credits")]
 
 [connection signal="text_changed" from="Content/PlayerName" to="." method="_on_input_changed"]
 [connection signal="pressed" from="Content/HostButton" to="." method="_on_host_pressed"]
 [connection signal="text_changed" from="Content/JoinPanel/JoinFields/Code" to="." method="_on_input_changed"]
 [connection signal="pressed" from="Content/JoinPanel/JoinFields/JoinButton" to="." method="_on_join_pressed"]
+[connection signal="pressed" from="Content/CopyConnectionReport" to="." method="_on_copy_connection_report"]

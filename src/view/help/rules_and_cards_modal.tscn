@@ -68,7 +68,7 @@ custom_minimum_size = Vector2(105, 50)
 layout_mode = 2
 theme_override_font_sizes/font_size = 22
 text = "Close  ×"
-tooltip_text = "Close rules and cards (Esc)"
+accessibility_name = "Close rules and cards"
 
 [node name="RulesTabs" type="TabContainer" parent="Panel/Layout"]
 layout_mode = 2

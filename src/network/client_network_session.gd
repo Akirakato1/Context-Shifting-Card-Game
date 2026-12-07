@@ -7,6 +7,8 @@ signal snapshot_applied(snapshot: Dictionary, sequence: int)
 signal snapshot_resync_requested(expected_sequence: int, received_sequence: int)
 signal session_failed(reason: String)
 signal spectator_views_received(views: Dictionary)
+signal tomato_thrown(payload: Dictionary)
+signal piano_note_changed(payload: Dictionary)
 
 const GameProtocol = preload("res://src/network/game_protocol.gd")
 const PeerTransport = preload("res://src/network/peer_transport.gd")
@@ -26,6 +28,8 @@ var _match_id: String
 var _player_id: StringName
 var _buffered_batches := {}
 var _resync_pending := false
+var _snapshot_catalogs: Dictionary = {}
+var _snapshot_catalog_revision := 0
 var _reconnect_store: ReconnectStore
 var _room_code: String
 var _reconnect_token := ""
@@ -35,6 +39,8 @@ var _heartbeat_timeout_msec: int
 var _last_host_message_msec: int
 var _next_message_id := 1
 var _failed := false
+var _desired_piano_note := -1
+var _sent_piano_note := -1
 
 
 func _init(
@@ -107,11 +113,49 @@ func send_view_update(payload: Dictionary) -> Error:
 	return ERR_INVALID_DATA if bytes.is_empty() else _transport.send(_host_peer_id, bytes)
 
 
+func send_tomato(payload: Dictionary) -> Error:
+	var envelope := {
+		"v": GameProtocol.VERSION, "kind": "view_update",
+		"message_id": "client-tomato-%d" % _next_message_id, "match_id": _match_id,
+		"sender_id": str(_player_id), "payload": {"tomato_throw": payload},
+	}
+	_next_message_id += 1
+	var bytes := GameProtocol.encode(envelope)
+	if bytes.is_empty() or bytes.size() > GameProtocol.MAX_TOMATO_BYTES:
+		return ERR_INVALID_DATA
+	return _transport.send(_host_peer_id, bytes)
+
+
+func send_piano_note(payload: Dictionary) -> Error:
+	if not GameProtocol.valid_piano_note(payload):
+		return ERR_INVALID_DATA
+	if _failed:
+		return ERR_CONNECTION_ERROR
+	if payload.pressed:
+		_desired_piano_note = payload.note
+	elif _desired_piano_note == payload.note:
+		_desired_piano_note = -1
+	return _flush_piano_note()
+
+
+func _flush_piano_note() -> Error:
+	if _desired_piano_note == _sent_piano_note:
+		return OK
+	var pressed := _desired_piano_note >= 0
+	var note := _desired_piano_note if pressed else _sent_piano_note
+	var error := send_view_update({"piano_note": {"note": note, "pressed": pressed}})
+	if error == OK:
+		_sent_piano_note = _desired_piano_note
+	return error
+
+
 func poll() -> void:
 	_transport.poll()
 	if not _failed and _now_msec() - _last_host_message_msec > _heartbeat_timeout_msec:
 		NetworkDiagnostics.log_event("client", "heartbeat_timeout")
 		_fail("host_lost")
+	if not _failed:
+		_flush_piano_note()
 
 
 func close() -> void:
@@ -143,7 +187,24 @@ func _on_message_received(peer_id: String, bytes: PackedByteArray) -> void:
 		"snapshot":
 			_handle_snapshot(envelope["payload"])
 		"view_update":
-			var views: Variant = envelope["payload"].get("views", {})
+			var view_update: Dictionary = envelope["payload"]
+			if view_update.has("tomato_throw") or view_update.has("tomato_thrown"):
+				if (
+					view_update.size() == 2 and view_update.get("tomato_thrown") is Dictionary
+					and view_update.get("views") == {} and bytes.size() <= GameProtocol.MAX_TOMATO_BYTES
+				):
+					tomato_thrown.emit(view_update["tomato_thrown"])
+				return
+			if view_update.has("piano_note") or view_update.has("piano_note_changed"):
+				var event: Variant = view_update.get("piano_note_changed")
+				if (
+					view_update.size() == 2 and view_update.get("views") == {}
+					and event is Dictionary and GameProtocol.valid_piano_note(event, true)
+					and bytes.size() <= GameProtocol.MAX_PIANO_BYTES
+				):
+					piano_note_changed.emit(event)
+				return
+			var views: Variant = view_update.get("views", {})
 			if latest_snapshot.has("spectator_views") and views is Dictionary:
 				spectator_views_received.emit(views)
 		"heartbeat":
@@ -198,12 +259,44 @@ func _handle_snapshot(payload: Dictionary) -> void:
 	):
 		_fail("malformed_snapshot")
 		return
-	latest_snapshot = payload["state"].duplicate(true)
+	var snapshot: Dictionary = payload["state"].duplicate(true)
+	if not _restore_snapshot_catalogs(snapshot):
+		_fail("malformed_snapshot")
+		return
+	latest_snapshot = snapshot
 	expected_sequence = int(payload["sequence"]) + 1
 	_buffered_batches.clear()
 	_resync_pending = false
 	_persist_reconnect_record(latest_snapshot)
 	snapshot_applied.emit(latest_snapshot.duplicate(true), int(payload["sequence"]))
+
+
+func _restore_snapshot_catalogs(snapshot: Dictionary) -> bool:
+	if not snapshot.has("catalog_revision"):
+		return true
+	var revision: Variant = snapshot["catalog_revision"]
+	var settings: Variant = snapshot.get("lobby_settings")
+	if not revision is int or revision <= 0 or not settings is Dictionary:
+		return false
+	if (
+		snapshot.get("ability_catalog") is Dictionary
+		and settings.get("normal_definitions") is Array
+		and settings.get("context_definitions") is Array
+	):
+		_snapshot_catalogs = {
+			"abilities": snapshot["ability_catalog"],
+			"normal_hands": settings["normal_definitions"],
+			"context_hands": settings["context_definitions"],
+		}
+		_snapshot_catalog_revision = revision
+		send_view_update({"catalog_revision_ack": revision})
+		return true
+	if revision != _snapshot_catalog_revision:
+		return false
+	snapshot["ability_catalog"] = _snapshot_catalogs["abilities"]
+	settings["normal_definitions"] = _snapshot_catalogs["normal_hands"]
+	settings["context_definitions"] = _snapshot_catalogs["context_hands"]
+	return true
 
 
 func _handle_heartbeat(payload: Dictionary) -> void:

@@ -12,6 +12,7 @@ class RuntimeTransport extends FakePeerTransport:
 	var hosted_url := ""
 	var joined: Dictionary = {}
 	var signaling_reconnects := 0
+	var room_close_requests := 0
 	var relay_fallback := false
 
 	func host_room(signaling_url: String) -> Error:
@@ -20,6 +21,10 @@ class RuntimeTransport extends FakePeerTransport:
 
 	func reconnect_signaling() -> Error:
 		signaling_reconnects += 1
+		return OK
+
+	func close_room() -> Error:
+		room_close_requests += 1
 		return OK
 
 	func has_relay_fallback() -> bool:
@@ -73,6 +78,10 @@ func test_practice_lobby_enters_a_configurable_match_with_distinct_named_bots() 
 	assert_eq(runtime.start_match(), OK)
 	assert_eq(snapshots[-1].screen_id, "match")
 	assert_true(snapshots[-1].is_practice)
+	assert_false(snapshots[-1].get("can_toggle_zetty", false))
+	assert_false(runtime._controller.submit(GameCommand.new(
+		&"practice-toggle", &"host", &"toggle_zetty", {}
+	), _now()).accepted)
 	assert_true(snapshots[-1].phase_deadline_msec > _now())
 	assert_eq(runtime.call("remove_bot", bot_id), &"config_locked")
 	runtime._controller.state.phase = GameTypes.Phase.COMPLETE
@@ -163,6 +172,71 @@ func test_practice_hint_calculates_before_click_and_refreshes_after_a_hand_chang
 		runtime.poll()
 		await Engine.get_main_loop().create_timer(0.01).timeout
 	assert_eq(snapshots[-1].get("practice_hint", {}).get("plan", {}).get("score"), 4)
+	runtime.close()
+
+
+func test_hosted_zetty_toggle_is_public_but_the_guest_hint_is_private() -> void:
+	var transport := RuntimeTransport.new()
+	var runtime := RuntimeGameSession.new(transport, Callable(self, "_now"))
+	var snapshots: Array[Dictionary] = []
+	runtime.snapshot_applied.connect(func(snapshot: Dictionary, _sequence: int): snapshots.append(snapshot))
+	assert_eq(runtime.start_host("ws://127.0.0.1:8080", "Mira"), OK)
+	transport.lobby_created.emit("ABC234")
+	_connect_peer(transport, "guest", "active")
+	_connect_peer(transport, "viewer", "spectator")
+	var state: MatchState = runtime._controller.state
+	assert_false(runtime._controller.submit(GameCommand.new(
+		&"too-early", &"guest", &"toggle_zetty", {}
+	), _now()).accepted)
+	state.players[&"guest"].ready = true
+	assert_eq(runtime.start_match(), OK)
+	assert_true(snapshots[-1].get("can_toggle_zetty", false))
+	assert_false(_last_snapshot(transport, "viewer").get("can_toggle_zetty", false))
+	state.phase = GameTypes.Phase.HAND_PLAY
+	state.active_context = GameTypes.Context.RISE
+	var guest: PlayerState = state.players[&"guest"]
+	guest.ability_hand.clear()
+	guest.hand.assign([FullCardState.new(&"hint-card",
+		HalfCardState.new(&"hint-front", GameTypes.Context.RISE, 9, GameTypes.Suit.SEA),
+		HalfCardState.new(&"hint-back", GameTypes.Context.FALL, 5, GameTypes.Suit.CLOUD))])
+	assert_false(runtime._controller.submit(GameCommand.new(
+		&"viewer-toggle", &"viewer", &"toggle_zetty", {}
+	), _now()).accepted)
+	transport.clear_sent()
+	var command := {
+		"v": GameProtocol.VERSION, "kind": "command", "message_id": "toggle-on",
+		"match_id": "shift-match", "sender_id": "guest",
+		"payload": {"kind": "toggle_zetty", "player_id": "guest", "command_id": "toggle-on", "payload": {}},
+	}
+	transport.inject_message("guest", GameProtocol.encode(command))
+	var owner := _last_snapshot(transport, "guest")
+	assert_true(owner.get("local_zetty_enabled", false))
+	var viewer := _last_snapshot(transport, "viewer")
+	assert_true(viewer.get("players", []).any(func(player):
+		return player.player_id == "guest" and player.get("zetty_enabled", false)
+	))
+	assert_true(transport.sent.any(func(packet: Dictionary):
+		var decoded := GameProtocol.decode(packet.bytes)
+		return packet.peer_id == "viewer" and decoded.ok and decoded.envelope.kind == "event_batch" \
+			and decoded.envelope.payload.events.any(func(event): return event.kind == "zetty_toggled")
+	))
+	if owner.is_empty():
+		runtime.close()
+		return
+	var deadline := Time.get_ticks_msec() + 2000
+	while owner.get("private_zetty_hint", {}).get("status") == "calculating" and Time.get_ticks_msec() < deadline:
+		runtime.poll()
+		await Engine.get_main_loop().create_timer(0.01).timeout
+		owner = _last_snapshot(transport, "guest")
+	assert_eq(owner.get("private_zetty_hint", {}).get("plan", {}).get("score"), 9)
+	assert_false(snapshots[-1].has("private_zetty_hint"))
+	assert_false(_last_snapshot(transport, "viewer").has("private_zetty_hint"))
+	assert_true(MatchState.from_dict(state.to_dict()).players[&"guest"].get("zetty_enabled"))
+	command.message_id = "toggle-off"
+	command.payload.command_id = "toggle-off"
+	transport.inject_message("guest", GameProtocol.encode(command))
+	assert_false(_last_snapshot(transport, "guest").get("local_zetty_enabled", false))
+	assert_false(_last_snapshot(transport, "guest").has("private_zetty_hint"))
 	runtime.close()
 
 
@@ -362,6 +436,72 @@ func test_guest_ready_toggle_updates_both_lobbies_with_latest_choice() -> void:
 	await Engine.get_main_loop().process_frame
 
 
+func test_hosted_lobby_avatar_changes_reach_both_players_and_allow_duplicates() -> void:
+	var host_transport := RuntimeTransport.new()
+	var guest_transport := RuntimeTransport.new()
+	var host := RuntimeGameSession.new(host_transport, Callable(self, "_now"))
+	var store := ReconnectStore.new("user://runtime-avatar-test-%d.json" % Time.get_ticks_usec())
+	var guest := RuntimeGameSession.new(guest_transport, Callable(self, "_now"), store)
+	var app_scene := preload("res://src/view/app/app_root.tscn")
+	var host_app := app_scene.instantiate() as AppController
+	var guest_app := app_scene.instantiate() as AppController
+	Engine.get_main_loop().root.add_child(host_app)
+	Engine.get_main_loop().root.add_child(guest_app)
+	host_app.bind_session(host)
+	guest_app.bind_session(guest)
+
+	assert_eq(host.start_host("ws://127.0.0.1:8080", "Mira", "avatar_11"), OK)
+	host_transport.lobby_created.emit("ABC234")
+	_choose_lobby_avatar(host_app, "Mira", "avatar_9")
+	assert_eq(host_app.presentation_state.private_state().players[0].avatar_id, "avatar_9")
+
+	assert_eq(guest.start_join("ws://127.0.0.1:8080", "ABC234", "active", "Noah", "avatar_8"), OK)
+	var assignment := {"peer_id": "peer-one", "role": "active", "display_name": "Noah"}
+	guest_transport.join_status.emit("approved", assignment)
+	guest_transport.peer_connected.emit("host")
+	host_transport.join_status.emit("approved", assignment)
+	host_transport.peer_connected.emit("peer-one")
+	_deliver(host_transport, guest_transport, "peer-one", "host")
+	_deliver(guest_transport, host_transport, "host", "peer-one")
+	_deliver(host_transport, guest_transport, "peer-one", "host")
+
+	_choose_lobby_avatar(guest_app, "Noah", "avatar_9")
+	_deliver(guest_transport, host_transport, "host", "peer-one")
+	_deliver(host_transport, guest_transport, "peer-one", "host")
+	for app: AppController in [host_app, guest_app]:
+		var players: Array = app.presentation_state.private_state().players
+		assert_eq(players[0].avatar_id, "avatar_9")
+		assert_eq(players[1].avatar_id, "avatar_9")
+	_choose_lobby_avatar(host_app, "Mira", "avatar_11")
+	_deliver(host_transport, guest_transport, "peer-one", "host")
+	assert_eq(guest_app.presentation_state.private_state().players[0].avatar_id, "avatar_11")
+
+	_ready_lobby_guests(host)
+	assert_eq(host.start_match(), OK)
+	var after_start: CommandResult = host._controller.submit(GameCommand.new(
+		&"in-game-avatar-change", &"peer-one", &"set_avatar", {"avatar_id": "avatar_8"}
+	), _now())
+	assert_false(after_start.accepted)
+	assert_eq(host._controller.state.players[&"peer-one"].avatar_id, "avatar_9")
+
+	host.close()
+	guest.close()
+	store.clear()
+	host_app.queue_free()
+	guest_app.queue_free()
+	await Engine.get_main_loop().process_frame
+
+
+func _choose_lobby_avatar(app: AppController, player_name: String, avatar_id: String) -> void:
+	var picker := app.find_child("PlayerAvatar", true, false) as MenuButton
+	assert_true(picker != null, "%s should have a picker on their own lobby row" % player_name)
+	if picker != null:
+		assert_eq(picker.get_parent().get_node("PlayerName").text, player_name)
+		var index := GameTypes.AVATAR_IDS.find(avatar_id)
+		assert_false(picker.get_popup().is_item_disabled(index))
+		picker.get_popup().id_pressed.emit(index)
+
+
 func test_legacy_pouting_mascot_uses_the_same_avatar_in_commands_and_saved_state() -> void:
 	var transport := RuntimeTransport.new()
 	var runtime := RuntimeGameSession.new(transport, Callable(self, "_now"))
@@ -446,6 +586,49 @@ func test_last_guest_grace_expiry_awards_host_victory_with_spectator_and_pending
 	runtime.close()
 
 
+func test_host_leave_waits_for_the_room_close_acknowledgement() -> void:
+	var transport := RuntimeTransport.new()
+	var host := RuntimeGameSession.new(transport, Callable(self, "_now"))
+	var app := preload("res://src/view/app/app_root.tscn").instantiate()
+	Engine.get_main_loop().root.add_child(app)
+	app.bind_session(host)
+	assert_eq(host.start_host("ws://127.0.0.1:8080", "Mira"), OK)
+	transport.lobby_created.emit("ABC234")
+	assert_eq(app.current_screen_id(), &"lobby")
+	app.get_node("SafeArea/ScreenHost").get_child(0).leave_requested.emit()
+	assert_eq(transport.room_close_requests, 1)
+	assert_eq(app.current_screen_id(), &"lobby", "Keep the connection open until the room closes")
+	transport.transport_failed.emit("host_closed")
+	await Engine.get_main_loop().process_frame
+	assert_eq(app.current_screen_id(), &"menu")
+	app.queue_free()
+	await Engine.get_main_loop().process_frame
+
+
+func test_closed_room_returns_players_and_spectators_to_the_menu_after_peer_loss() -> void:
+	for role in ["active", "spectator"]:
+		var transport := RuntimeTransport.new()
+		var store := ReconnectStore.new("user://room-close-test-%d.json" % Time.get_ticks_usec())
+		var session := RuntimeGameSession.new(transport, Callable(self, "_now"), store)
+		var app := preload("res://src/view/app/app_root.tscn").instantiate()
+		Engine.get_main_loop().root.add_child(app)
+		app.bind_session(session)
+		assert_eq(session.start_join("ws://127.0.0.1:8080", "ABC234", role, "Noah"), OK)
+		app.show_screen(&"lobby", {"room_code": "ABC234"})
+		if role == "active":
+			assert_eq(store.save("ABC234", &"guest", "seat-token", _now() + 30_000), OK)
+		transport.peer_disconnected.emit("host", "connection_lost")
+		assert_eq(app.connection_state().reason, "host_lost")
+		assert_eq(app.current_screen_id(), &"lobby", "A dropped peer alone does not close the room")
+		transport.transport_failed.emit("host_closed")
+		await Engine.get_main_loop().process_frame
+		assert_eq(app.current_screen_id(), &"menu", "%s should leave the closed room" % role)
+		assert_true(store.load_record(_now()).is_empty())
+		store.clear()
+		app.queue_free()
+		await Engine.get_main_loop().process_frame
+
+
 func test_confirmed_guest_leave_forfeits_immediately_and_host_can_reopen_lobby() -> void:
 	var host_transport := RuntimeTransport.new()
 	var guest_transport := RuntimeTransport.new()
@@ -491,6 +674,142 @@ func test_confirmed_guest_leave_forfeits_immediately_and_host_can_reopen_lobby()
 	store.clear()
 	guest_app.queue_free()
 	await Engine.get_main_loop().process_frame
+
+
+func test_guest_automatically_follows_host_from_results_to_same_lobby() -> void:
+	var host_transport := RuntimeTransport.new()
+	var guest_transport := RuntimeTransport.new()
+	var host := RuntimeGameSession.new(host_transport, Callable(self, "_now"))
+	var store := ReconnectStore.new("user://results-return-test-%d.json" % Time.get_ticks_usec())
+	var guest := RuntimeGameSession.new(guest_transport, Callable(self, "_now"), store)
+	var guest_app := preload("res://src/view/app/app_root.tscn").instantiate()
+	Engine.get_main_loop().root.add_child(guest_app)
+	guest_app.bind_session(guest)
+	assert_eq(host.start_host("ws://127.0.0.1:8080", "Mira"), OK)
+	host_transport.lobby_created.emit("ABC234")
+	assert_eq(guest.start_join("ws://127.0.0.1:8080", "ABC234", "active", "Noah"), OK)
+	guest_transport.join_status.emit("approved", {"peer_id": "noah", "role": "active"})
+	guest_transport.peer_connected.emit("host")
+	_connect_peer(host_transport, "noah", "active")
+	_ready_lobby_guests(host)
+	assert_eq(host.start_match(), OK)
+	_deliver(host_transport, guest_transport, "noah", "host")
+	assert_eq(guest_app.current_screen_id(), &"match")
+
+	var state: MatchState = host._controller.state
+	state.phase = GameTypes.Phase.COMPLETE
+	state.match_complete = true
+	state.winner_id = &"host"
+	host._host_session.publish_state_change([])
+	_deliver(host_transport, guest_transport, "noah", "host")
+	assert_eq(guest_app.current_screen_id(), &"results")
+
+	assert_eq(host.reset_for_rematch(), OK)
+	_deliver(host_transport, guest_transport, "noah", "host")
+	assert_eq(guest_app.current_screen_id(), &"lobby")
+	var lobby: Dictionary = guest_app.presentation_state.private_state()
+	assert_eq(lobby.get("room_code"), "ABC234")
+	assert_eq(lobby.get("private_player_id"), "noah")
+	assert_false(lobby.get("is_host", true))
+	assert_false(lobby.get("match_started", true))
+	host.close()
+	guest.close()
+	store.clear()
+	guest_app.queue_free()
+	await Engine.get_main_loop().process_frame
+
+
+func test_reconnected_guest_leaves_results_before_rejoining_a_full_room() -> void:
+	var host_transport := RuntimeTransport.new()
+	var guest_transport := RuntimeTransport.new()
+	var host := RuntimeGameSession.new(host_transport, Callable(self, "_now"))
+	var store := ReconnectStore.new("user://results-leave-test-%d.json" % Time.get_ticks_usec())
+	var guest := RuntimeGameSession.new(guest_transport, Callable(self, "_now"), store)
+	var guest_app := preload("res://src/view/app/app_root.tscn").instantiate()
+	Engine.get_main_loop().root.add_child(guest_app)
+	guest_app.bind_session(guest)
+	assert_eq(host.start_host("ws://127.0.0.1:8080", "Mira"), OK)
+	host_transport.lobby_created.emit("ABC234")
+	assert_eq(host.add_bot(), &"")
+	assert_eq(host.add_bot(), &"")
+	assert_eq(guest.start_join("ws://127.0.0.1:8080", "ABC234", "active", "Noah"), OK)
+	guest_transport.join_status.emit("approved", {"peer_id": "noah", "role": "active"})
+	guest_transport.peer_connected.emit("host")
+	_connect_peer(host_transport, "noah", "active")
+	_ready_lobby_guests(host)
+	assert_eq(host.start_match(), OK)
+	var state: MatchState = host._controller.state
+	var token: String = state.players[&"noah"].reconnect_token
+	host_transport.close_with_reason("noah", "connection_closed")
+	assert_true(host._host_session.reconnect_peer("restored-route", &"noah", token).accepted)
+	state.phase = GameTypes.Phase.COMPLETE
+	state.match_complete = true
+	state.winner_id = &"noah"
+	state.players[&"noah"].match_score = 420
+	host._host_session.publish_state_change([])
+	_deliver(host_transport, guest_transport, "restored-route", "host")
+	assert_eq(guest_app.current_screen_id(), &"results")
+	guest_app.get_node("SafeArea/ScreenHost/ResultsScreen/Layout/Actions/MenuButton").pressed.emit()
+	assert_eq(guest_app.current_screen_id(), &"results", "Keep the route open until the host accepts the leave")
+	_deliver(guest_transport, host_transport, "host", "restored-route")
+	_deliver(host_transport, guest_transport, "restored-route", "host")
+	await Engine.get_main_loop().process_frame
+	assert_eq(guest_app.current_screen_id(), &"menu")
+	assert_false(&"noah" in state.seat_order, "The old seat must be freed before any transport disconnect")
+	assert_eq(state.players[&"noah"].match_score, 420, "The finished match still has its final standings")
+
+	_connect_peer(host_transport, "noah-new", "active")
+	assert_eq(host.reset_for_rematch(), OK)
+	host_transport.close_with_reason("restored-route", "connection_closed")
+	var roster: Array[StringName] = host._controller.state.seat_order
+	assert_eq(roster, [&"host", &"bot-1", &"bot-2", &"noah-new"])
+	assert_true(host._bots.has(&"bot-1") and host._bots.has(&"bot-2"))
+	host.close()
+	guest.close()
+	store.clear()
+	guest_app.queue_free()
+	await Engine.get_main_loop().process_frame
+
+
+func test_fresh_guest_gateway_readies_after_reconnecting_to_the_same_seat() -> void:
+	var host_transport := RuntimeTransport.new()
+	var guest_transport := RuntimeTransport.new()
+	var host := RuntimeGameSession.new(host_transport, Callable(self, "_now"))
+	var store := ReconnectStore.new("user://ready-reload-test-%d.json" % Time.get_ticks_usec())
+	var guest := RuntimeGameSession.new(guest_transport, Callable(self, "_now"), store)
+	var old_gateway := UICommandGateway.new()
+	assert_eq(host.start_host("ws://127.0.0.1:8080", "Mira"), OK)
+	host_transport.lobby_created.emit("ABC234")
+	assert_eq(guest.start_join("ws://127.0.0.1:8080", "ABC234", "active", "Noah"), OK)
+	guest_transport.join_status.emit("approved", {"peer_id": "noah", "role": "active"})
+	guest_transport.peer_connected.emit("host")
+	_connect_peer(host_transport, "noah", "active")
+	_deliver(host_transport, guest_transport, "noah", "host")
+	old_gateway.bind_session(guest)
+	var old_request := old_gateway.send(&"set_lobby_ready", {"ready": true})
+	_deliver(guest_transport, host_transport, "host", "noah")
+	_deliver(host_transport, guest_transport, "noah", "host")
+	assert_eq(host.start_match(), OK)
+
+	var state: MatchState = host._controller.state
+	var player: PlayerState = state.players[&"noah"]
+	var token := player.reconnect_token
+	assert_false(player.ready)
+	old_gateway.bind_session(null)
+	host_transport.close_with_reason("noah", "connection_closed")
+	assert_true(host._host_session.reconnect_peer("restored-route", &"noah", token).accepted)
+	_deliver(host_transport, guest_transport, "restored-route", "host")
+	var fresh_gateway := UICommandGateway.new()
+	fresh_gateway.bind_session(guest)
+	var new_request := fresh_gateway.send(&"set_ready", {"ready": true})
+	assert_ne(new_request, old_request)
+	_deliver(guest_transport, host_transport, "host", "restored-route")
+	_deliver(host_transport, guest_transport, "restored-route", "host")
+	assert_true(player.ready, "A fresh page's first Ready must update the original seat")
+	fresh_gateway.bind_session(null)
+	guest.close()
+	host.close()
+	store.clear()
 
 
 func _ready_lobby_guests(runtime: RuntimeGameSession) -> void:
@@ -860,6 +1179,11 @@ func test_host_recipe_updates_existing_deck_and_public_catalog_before_start() ->
 	assert_eq(deck_cards.size(), 96)
 	assert_eq(deck_cards.filter(func(card): return card.definition.id == "context_exchange").size(), 0)
 	assert_eq(deck_cards.filter(func(card): return card.definition.id == "mirror_rank").size(), 5)
+	var guest_runtime := RuntimeGameSession.new()
+	var guest_snapshots: Array[Dictionary] = []
+	guest_runtime.snapshot_applied.connect(func(snapshot: Dictionary, _sequence: int):
+		guest_snapshots.append(snapshot)
+	)
 	var guest_received_recipe := false
 	for entry in transport.sent:
 		var decoded := preload("res://src/network/game_protocol.gd").decode(entry.bytes)
@@ -867,9 +1191,13 @@ func test_host_recipe_updates_existing_deck_and_public_catalog_before_start() ->
 			continue
 		var guest: Dictionary = decoded.envelope.payload.state
 		assert_eq(guest.get("ability_catalog", {}), latest.get("ability_catalog", {}))
-		assert_eq(guest.get("scoring_catalog", {}), latest.get("scoring_catalog", {}))
+		assert_true(entry.bytes.size() < 60 * 1024, "Leave room in the WebRTC receive buffer")
+		assert_false(guest.has("scoring_catalog"), "Only send one copy of the scoring definitions")
+		guest_runtime._on_client_snapshot(guest, int(decoded.envelope.payload.sequence))
+		assert_eq(guest_snapshots[-1].scoring_catalog, latest.scoring_catalog)
 		guest_received_recipe = true
 	assert_true(guest_received_recipe)
+	guest_runtime.close()
 
 	assert_eq(runtime.update_lobby_setting(&"ability_deck_recipe", {"unrecognized": 2}), &"invalid_ability_deck_recipe")
 	assert_eq(runtime.update_lobby_setting(&"ability_deck_recipe", {"mirror_rank": 2}), &"insufficient_ability_cards")
@@ -890,6 +1218,52 @@ func test_host_recipe_updates_existing_deck_and_public_catalog_before_start() ->
 	assert_eq(snapshots[-1].phase, GameTypes.Phase.MAIN_1)
 	assert_eq(snapshots[-1].private_abilities.size(), 3)
 	runtime.close()
+
+
+func test_guest_restores_catalogs_omitted_from_ready_snapshots() -> void:
+	var host_transport := RuntimeTransport.new()
+	var guest_transport := RuntimeTransport.new()
+	var store := ReconnectStore.new("user://catalog-cache-test-%d.json" % Time.get_ticks_usec())
+	var host := RuntimeGameSession.new(host_transport, Callable(self, "_now"))
+	var guest := RuntimeGameSession.new(guest_transport, Callable(self, "_now"), store)
+	var guest_snapshots: Array[Dictionary] = []
+	guest.snapshot_applied.connect(func(snapshot: Dictionary, _sequence: int): guest_snapshots.append(snapshot))
+	assert_eq(host.start_host("ws://127.0.0.1:8080", "Mira"), OK)
+	host_transport.lobby_created.emit("ABC234")
+	assert_eq(guest.start_join("ws://127.0.0.1:8080", "ABC234", "active", "Noah"), OK)
+	_connect_peer(guest_transport, "peer-one", "active")
+	guest_transport.peer_connected.emit("host")
+	_connect_peer(host_transport, "peer-one", "active")
+	var first := _last_snapshot(host_transport, "peer-one")
+	assert_true(first.has("ability_catalog"), "A new connection must receive the full catalogue")
+	_deliver(host_transport, guest_transport, "peer-one", "host")
+	_deliver(guest_transport, host_transport, "host", "peer-one")
+	host.submit_command("ready-host", {"command_id": "cache-ready-host", "kind": "set_lobby_ready", "payload": {"ready": true}})
+	var compact := _last_snapshot(host_transport, "peer-one")
+	assert_eq(compact.catalog_revision, first.catalog_revision)
+	assert_false(compact.has("ability_catalog"))
+	assert_false(compact.lobby_settings.has("normal_definitions"))
+	assert_false(compact.lobby_settings.has("context_definitions"))
+	assert_true(host_transport.sent[-1].bytes.size() < 30 * 1024, "Allow two Ready snapshots in the WebRTC receive buffer")
+	_deliver(host_transport, guest_transport, "peer-one", "host")
+	var restored := guest_snapshots[-1]
+	assert_true(restored.players[0].ready)
+	assert_eq(restored.ability_catalog, first.ability_catalog)
+	assert_eq(restored.lobby_settings.normal_definitions, first.lobby_settings.normal_definitions)
+	assert_eq(restored.lobby_settings.context_definitions, first.lobby_settings.context_definitions)
+	assert_false(restored.scoring_catalog.normal.is_empty())
+
+	var changed_recipe := AbilityCatalog.provisional_deck_recipe()
+	changed_recipe[&"context_exchange"] = 1
+	assert_eq(host.update_lobby_setting(&"ability_deck_recipe", changed_recipe), &"")
+	var changed := _last_snapshot(host_transport, "peer-one")
+	assert_true(changed.catalog_revision > compact.catalog_revision)
+	assert_eq(changed.ability_catalog.context_exchange.copies, 1)
+	_deliver(host_transport, guest_transport, "peer-one", "host")
+	assert_eq(guest_snapshots[-1].ability_catalog.context_exchange.copies, 1)
+	guest.close()
+	host.close()
+	store.clear()
 
 
 func test_results_rematch_starts_fresh_round_in_the_same_room() -> void:
@@ -964,6 +1338,95 @@ func test_results_rematch_starts_fresh_round_in_the_same_room() -> void:
 	runtime.close()
 	app.queue_free()
 	await Engine.get_main_loop().process_frame
+
+
+func test_last_place_zetty_hint_eligibility_is_private_on_each_scored_result() -> void:
+	var transport := RuntimeTransport.new()
+	var runtime := RuntimeGameSession.new(transport, Callable(self, "_now"))
+	var host_snapshots: Array[Dictionary] = []
+	runtime.snapshot_applied.connect(func(snapshot: Dictionary, _sequence: int): host_snapshots.append(snapshot))
+	assert_eq(runtime.start_host("ws://127.0.0.1:8080", "Mira"), OK)
+	transport.lobby_created.emit("ABC234")
+	_connect_peer(transport, "noah", "active")
+	_connect_peer(transport, "ren", "active")
+	_connect_peer(transport, "viewer", "spectator")
+	_ready_lobby_guests(runtime)
+	assert_eq(runtime.start_match(), OK)
+	assert_false(_last_snapshot(transport, "noah").has("show_last_place_zetty_hint"))
+
+	var scored_result := {&"host": [1000, 3], &"noah": [4, 2], &"ren": [45, 1]}
+	_publish_completed_result(runtime, scored_result)
+	assert_true(_last_snapshot(transport, "noah").get("show_last_place_zetty_hint", false))
+	assert_false(_last_snapshot(transport, "ren").has("show_last_place_zetty_hint"))
+	assert_false(_last_snapshot(transport, "viewer").has("show_last_place_zetty_hint"))
+	assert_false(host_snapshots[-1].has("show_last_place_zetty_hint"))
+	transport.clear_sent()
+	runtime._host_session.publish_state_change([])
+	assert_true(_last_snapshot(transport, "noah").get("show_last_place_zetty_hint", false))
+
+	assert_eq(runtime.start_rematch(), OK)
+	var token: String = runtime._controller.state.players[&"noah"].reconnect_token
+	transport.close_with_reason("noah", "connection_closed")
+	assert_true(runtime._host_session.reconnect_peer("noah-restored", &"noah", token).accepted)
+	assert_false(_last_snapshot(transport, "noah-restored").has("show_last_place_zetty_hint"))
+	_publish_completed_result(runtime, scored_result)
+	var reconnected := _last_snapshot(transport, "noah-restored")
+	assert_eq(reconnected.get("private_player_id"), "noah")
+	assert_true(reconnected.get("show_last_place_zetty_hint", false))
+	assert_false(_last_snapshot(transport, "ren").has("show_last_place_zetty_hint"))
+	assert_false(_last_snapshot(transport, "viewer").has("show_last_place_zetty_hint"))
+	assert_false(host_snapshots[-1].has("show_last_place_zetty_hint"))
+
+	assert_eq(runtime.reset_for_rematch(), OK)
+	assert_false(_last_snapshot(transport, "noah-restored").has("show_last_place_zetty_hint"))
+	assert_eq(runtime.update_lobby_setting(&"victory_mode", GameTypes.VictoryMode.ROUND_WIN_RACE), &"")
+	_ready_lobby_guests(runtime)
+	assert_eq(runtime.start_match(), OK)
+	_publish_completed_result(runtime, {&"host": [1000, 10], &"noah": [4, 1], &"ren": [45, 1]})
+	assert_true(_last_snapshot(transport, "noah-restored").get("show_last_place_zetty_hint", false))
+	assert_true(_last_snapshot(transport, "ren").get("show_last_place_zetty_hint", false),
+		"A tied last-place player qualifies on round wins even with a higher match score")
+	assert_false(_last_snapshot(transport, "viewer").has("show_last_place_zetty_hint"))
+	assert_false(host_snapshots[-1].has("show_last_place_zetty_hint"))
+	runtime.close()
+
+
+func test_last_place_zetty_hint_uses_bot_scores_and_skips_unscored_finishes() -> void:
+	var transport := RuntimeTransport.new()
+	var runtime := RuntimeGameSession.new(transport, Callable(self, "_now"))
+	var host_snapshots: Array[Dictionary] = []
+	runtime.snapshot_applied.connect(func(snapshot: Dictionary, _sequence: int): host_snapshots.append(snapshot))
+	assert_eq(runtime.start_host("ws://127.0.0.1:8080", "Mira"), OK)
+	transport.lobby_created.emit("ABC234")
+	_connect_peer(transport, "noah", "active")
+	assert_eq(runtime.add_bot(), &"")
+	_ready_lobby_guests(runtime)
+	assert_eq(runtime.start_match(), OK)
+	_publish_completed_result(runtime, {&"host": [1000, 6], &"noah": [80, 2], &"bot-1": [4, 0]})
+	assert_false(_last_snapshot(transport, "noah").has("show_last_place_zetty_hint"))
+	assert_false(host_snapshots[-1].has("show_last_place_zetty_hint"))
+
+	assert_eq(runtime.start_rematch(), OK)
+	var guest_last := {&"host": [1000, 6], &"noah": [4, 0], &"bot-1": [80, 2]}
+	_publish_completed_result(runtime, guest_last, "forfeit")
+	assert_false(_last_snapshot(transport, "noah").has("show_last_place_zetty_hint"))
+	assert_eq(runtime.start_rematch(), OK)
+	_publish_completed_result(runtime, guest_last)
+	assert_true(_last_snapshot(transport, "noah").get("show_last_place_zetty_hint", false))
+	runtime.close()
+
+
+func _publish_completed_result(runtime: RuntimeGameSession, rankings: Dictionary, reason := "victory_target") -> void:
+	var state: MatchState = runtime._controller.state
+	for player_id: StringName in rankings:
+		var player: PlayerState = state.players[player_id]
+		player.match_score = rankings[player_id][0]
+		player.round_wins = rankings[player_id][1]
+	state.match_complete = true
+	state.phase = GameTypes.Phase.COMPLETE
+	state.winner_id = &"host"
+	state.end_reason = reason
+	runtime._host_session.publish_state_change([])
 
 
 func _transport_heartbeat(transport: RuntimeTransport, timestamp: int) -> void:

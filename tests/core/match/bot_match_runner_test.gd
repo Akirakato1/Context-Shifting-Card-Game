@@ -139,6 +139,39 @@ func test_end_discards_fields_then_shape_modifiers_before_manipulation() -> void
 	runner.close()
 
 
+func test_bot_plays_zero_point_jokers_so_they_leave_its_hand() -> void:
+	var state := _state()
+	state.phase = GameTypes.Phase.HAND_PLAY
+	state.active_context = FLOURISH
+	var bot: PlayerState = state.players[BOT]
+	bot.ability_hand.clear()
+	bot.hand.clear()
+	for index in 6:
+		var card := FullCardState.new(StringName("card-%d" % index),
+			HalfCardState.new(StringName("top-%d" % index), RISE, 9, GameTypes.Suit.MOUNTAIN),
+			HalfCardState.new(StringName("bottom-%d" % index), FALL, 8, GameTypes.Suit.SEA))
+		if index < 5:
+			card.first.make_joker()
+			card.second.make_joker()
+		bot.hand.append(card)
+	bot.submission_locked_card_ids.assign([&"card-0"])
+	var controller := MatchController.new(state)
+	var runner := Runner.new()
+	assert_true(controller.submit(GameCommand.new(&"host-pass", HOST, CommandKinds.LOCK_HAND), 10).accepted)
+	var worker_deadline := Time.get_ticks_msec() + 1500
+	while not bot.hand_locked and Time.get_ticks_msec() < worker_deadline:
+		runner.poll(controller, {BOT: 2}, 10)
+		await Engine.get_main_loop().process_frame
+	assert_eq(state.phase, GameTypes.Phase.MAIN_2)
+	assert_eq(bot.provisional_score.final_score if bot.provisional_score != null else -1, 0)
+	assert_eq(bot.submitted_cards.map(func(card): return card.card_id),
+		[&"card-1", &"card-2", &"card-3", &"card-4"])
+	assert_true(controller.submit(GameCommand.new(&"host-ready", HOST, CommandKinds.SET_READY, {"ready": true}), 10).accepted)
+	controller.tick(10 + 2 * GameTypes.MAIN_2_REVIEW_MSEC_PER_PLAYER)
+	assert_eq(bot.hand.map(func(card): return card.card_id), [&"card-0", &"card-5"])
+	runner.close()
+
+
 func test_main_two_nerfs_the_highest_ranked_opponent_whose_revealed_score_drops() -> void:
 	var state := _state([HOST, BOT, SECOND, LOW])
 	state.phase = GameTypes.Phase.HAND_PLAY

@@ -27,9 +27,10 @@ func test_practice_companion_shows_progress_then_the_hand_and_play_sequence() ->
 	assert_true(title.text.contains("12 points"))
 	button.pressed.emit()
 	assert_eq(title.text, "Play sequence")
-	assert_true(body.get_parsed_text().contains("Suit Imprint"))
-	assert_true(body.get_parsed_text().contains("Right-click a Manipulation card, then choose its targets."))
-	assert_true(body.get_parsed_text().contains("Submit Hand"))
+	var sequence := body.get_parsed_text()
+	assert_true(sequence.begins_with("1. Play Suit Imprint."))
+	assert_true(sequence.contains("Select cards [3]."))
+	assert_true(sequence.contains("Submit Hand"))
 	model["is_practice"] = false
 	table.render(model)
 	assert_false(companion.visible)
@@ -111,13 +112,16 @@ func test_zetty_card_sets_follow_sort_drag_and_flip() -> void:
 	assert_true(body.get_parsed_text().contains("Select cards [1,3,4,5]"))
 	ask.pressed.emit()
 	assert_true(body.get_parsed_text().contains("Ride the Cycle. Select cards [1,5]"))
-	assert_true(body.get_parsed_text().contains("Suit Exchange. Select cards [3,5]"))
-	assert_true(body.get_parsed_text().contains("top half for [5] and the bottom half for [3]"))
-	assert_true(body.tooltip_text.contains("Suit Imprint. Select cards [4]. Choose Sea as the suit."))
-	assert_true(body.tooltip_text.contains("Joker on the bottom half of card [4] to no rank, suit Cloud, and context Flourish."))
-	assert_true(body.get_parsed_text().contains("Context Convergence. Select cards [2]. Use the bottom half for [2]"))
+	assert_true(body.get_parsed_text().contains(
+		"Suit Exchange. Select the bottom half of card 3 and the top half of card 5."
+	))
+	assert_true(body.accessibility_name.contains("Suit Imprint. Select cards [4]. Choose Sea as the suit."))
+	assert_true(body.accessibility_name.contains("Joker on the bottom half of card [4] to no rank, suit Cloud, and context Flourish."))
+	assert_true(body.get_parsed_text().contains(
+		"Context Convergence. Select cards [2]. Then select the bottom half of card 2."
+	))
 	controls.right_click_card(&"c")
-	assert_true(body.get_parsed_text().contains("top half for [3,5]"))
+	assert_true(body.get_parsed_text().contains("Select the top half of card 3 and the top half of card 5."))
 	assert_false(body.get_parsed_text().contains("Flip cards [3]"))
 	await Engine.get_main_loop().process_frame
 	var view := table.get_viewport()
@@ -129,6 +133,7 @@ func test_zetty_card_sets_follow_sort_drag_and_flip() -> void:
 	_push_hand_click(view, destination, false)
 	assert_eq(controls.local_hand_order(), [&"e", &"c", &"b", &"a", &"d"])
 	assert_true(body.get_parsed_text().contains("Ride the Cycle. Select cards [1,4]"))
+	assert_true(body.get_parsed_text().contains("Select the top half of card 2 and the top half of card 4."))
 	assert_true(body.get_parsed_text().contains("Select cards [1,2,3,4]"))
 	table.queue_free()
 	await Engine.get_main_loop().process_frame
@@ -222,8 +227,9 @@ func test_cockpit_keeps_card_rectangles_between_phases() -> void:
 		var factors: HBoxContainer = controls.get_node("HandPlayControls/Preview/Factors")
 		var colors := {"Base": "#ffffff", "Hand": "#8ac7ff", "Context": "#ff9393", "Field": "#99dfaa"}
 		for key: String in colors:
-			var value: Label = factors.get_node(key + "Value")
-			assert_eq(value.get_theme_color("font_color"), Color(colors[key]))
+			for part in ["Name", "Value"]:
+				var label: Label = factors.get_node("%s/%s" % [key, part])
+				assert_eq(label.get_theme_color("font_color"), Color(colors[key]))
 	table.queue_free()
 	await Engine.get_main_loop().process_frame
 
@@ -350,8 +356,14 @@ func test_top_half_is_the_scoring_half_and_selected_card_keeps_its_slot() -> voi
 	assert_eq(controls.card_widget(&"b").get_parent().get_index(), slot_index)
 	controls.right_click_card(&"b")
 	assert_eq(controls.staged_selection(&"b").get("half_index"), 1)
-	controls.right_click_card(&"a")
 	assert_true(controls.card_widget(&"a").orientation_flipped)
+	controls.click_card(&"a")
+	assert_eq(controls.staged_selection(&"a").get("half_index"), 1)
+	controls.right_click_card(&"a")
+	assert_false(controls.card_widget(&"a").orientation_flipped)
+	assert_false(controls.has_staged_card(&"a"))
+	controls.click_card(&"a")
+	assert_false(controls.has_staged_card(&"a"))
 	controls.click_card(&"b")
 	assert_false(controls.has_staged_card(&"b"))
 	table.queue_free()
@@ -402,11 +414,8 @@ func test_context_sort_groups_cards_with_the_matching_half_facing_up() -> void:
 	controls.click_card(&"flip")
 	table.get_node("SortControls/Flourish").pressed.emit()
 	assert_eq(controls.local_hand_order(), [&"up", &"flip", &"rise"])
-	assert_false(controls.card_widget(&"flip").orientation_flipped)
-	assert_eq(controls.staged_selection(&"flip").get("half_index"), 0)
-	controls.click_card(&"flip")
-	table.get_node("SortControls/Flourish").pressed.emit()
 	assert_true(controls.card_widget(&"flip").orientation_flipped)
+	assert_false(controls.has_staged_card(&"flip"))
 	controls.click_card(&"flip")
 	assert_false(controls.has_staged_card(&"flip"))
 	model.active_contexts = [0, 1]
@@ -424,6 +433,80 @@ func test_context_sort_groups_cards_with_the_matching_half_facing_up() -> void:
 
 func _half(context: int, rank: int) -> Dictionary:
 	return {"kind": 0, "effective_context": context, "effective_rank": rank, "effective_suit": 0}
+
+
+func test_pointer_flips_an_unstaged_card_and_unstages_an_invalid_top_half() -> void:
+	var model := _hand_drag_model()
+	model.phase = GameTypes.Phase.MAIN_1
+	model.active_contexts = [GameTypes.Context.RISE]
+	var table := _open_hand_drag_table(model)
+	var controls := table.get_node("PhaseControls") as PhaseControls
+	var view := table.get_viewport()
+	await Engine.get_main_loop().process_frame
+	var card := controls.card_widget(&"a") as CardWidget
+	_click_hand(view, card.get_global_rect().get_center(), MOUSE_BUTTON_RIGHT)
+	assert_true(controls.card_widget(&"a").orientation_flipped, "An unstaged card can show an inactive top half in Main 1")
+	assert_false(controls.has_staged_card(&"a"))
+
+	model.phase = GameTypes.Phase.HAND_PLAY
+	table.render(model)
+	await Engine.get_main_loop().process_frame
+	card = controls.card_widget(&"a")
+	var slot := card.get_parent().get_index()
+	_click_hand(view, card.get_global_rect().get_center())
+	assert_false(controls.has_staged_card(&"a"), "An inactive top half is still ineligible to stage")
+	_click_hand(view, card.get_global_rect().get_center(), MOUSE_BUTTON_RIGHT)
+	await Engine.get_main_loop().process_frame
+	card = controls.card_widget(&"a")
+	assert_false(card.orientation_flipped)
+	_click_hand(view, card.get_global_rect().get_center())
+	assert_true(controls.has_staged_card(&"a"))
+	await Engine.get_main_loop().process_frame
+	card = controls.card_widget(&"a")
+	_click_hand(view, card.get_global_rect().get_center(), MOUSE_BUTTON_RIGHT)
+	card = controls.card_widget(&"a")
+	assert_true(card.orientation_flipped, "A staged card can also turn to its inactive half")
+	assert_false(controls.has_staged_card(&"a"))
+	assert_eq(card.get_parent().get_index(), slot)
+	table.queue_free()
+	await Engine.get_main_loop().process_frame
+
+
+func test_right_click_on_joker_selectors_flips_and_unstages_without_editing_choices() -> void:
+	var model := _hand_drag_model()
+	model.active_contexts = [GameTypes.Context.RISE]
+	model.private_hand[0].first = {
+		"kind": GameTypes.HalfKind.JOKER,
+		"joker_context": GameTypes.Context.RISE,
+		"joker_suit": GameTypes.Suit.MOUNTAIN,
+		"joker_rank": 4,
+	}
+	var table := _open_hand_drag_table(model)
+	var controls := table.get_node("PhaseControls") as PhaseControls
+	var view := table.get_viewport()
+	await Engine.get_main_loop().process_frame
+	var card := controls.card_widget(&"a") as CardWidget
+	_click_hand(view, card.get_global_rect().get_center())
+	assert_true(controls.has_staged_card(&"a"))
+	await Engine.get_main_loop().process_frame
+	card = controls.card_widget(&"a")
+	var context_picker: Button = card.get_node("Face/FirstChoices/Context").get_child(0)
+	_click_hand(view, context_picker.get_global_rect().get_center(), MOUSE_BUTTON_RIGHT)
+	assert_true(controls.card_widget(&"a").orientation_flipped, "The context buttons pass right-clicks through to the card")
+	assert_false(controls.has_staged_card(&"a"))
+	await Engine.get_main_loop().process_frame
+	var rank_picker: OptionButton = controls.card_widget(&"a").get_node("Face/FirstChoices/SuitAndRank/Rank")
+	assert_eq(rank_picker.selected, 4)
+	_click_hand(view, rank_picker.get_global_rect().get_center(), MOUSE_BUTTON_RIGHT)
+	assert_false(controls.card_widget(&"a").orientation_flipped, "The rank picker also allows the flip")
+	assert_false(controls.has_staged_card(&"a"))
+	table.queue_free()
+	await Engine.get_main_loop().process_frame
+
+
+func _click_hand(view: Viewport, point: Vector2, button_index := MOUSE_BUTTON_LEFT) -> void:
+	_push_hand_click(view, point, true, button_index)
+	_push_hand_click(view, point, false, button_index)
 
 
 func test_drag_reorders_the_hand_without_staging_cards() -> void:
@@ -533,12 +616,13 @@ func _push_hand_motion(view: Viewport, from: Vector2, point: Vector2) -> void:
 	view.push_input(event, true)
 
 
-func _push_hand_click(view: Viewport, point: Vector2, pressed: bool) -> void:
+func _push_hand_click(view: Viewport, point: Vector2, pressed: bool, button_index := MOUSE_BUTTON_LEFT) -> void:
 	var event := InputEventMouseButton.new()
 	event.position = point
-	event.button_index = MOUSE_BUTTON_LEFT
+	event.button_index = button_index
 	event.pressed = pressed
-	event.button_mask = MOUSE_BUTTON_MASK_LEFT if pressed else 0
+	if pressed:
+		event.button_mask = MOUSE_BUTTON_MASK_LEFT if button_index == MOUSE_BUTTON_LEFT else MOUSE_BUTTON_MASK_RIGHT
 	view.push_input(event, true)
 
 

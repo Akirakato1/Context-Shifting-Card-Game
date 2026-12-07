@@ -88,6 +88,10 @@ func render(model: Dictionary) -> void:
 		_stop()
 
 
+func is_presenting_score() -> bool:
+	return is_visible_in_tree() and _sequence != null and _sequence.is_running()
+
+
 func _render_submissions(model: Dictionary, round_id: int) -> void:
 	var players: Array = model.get("players", []).filter(func(player: Dictionary):
 		return player.has("revealed_submission"))
@@ -139,7 +143,6 @@ func _render_player_buttons() -> void:
 	for player_id: String in _player_labels:
 		var button := Button.new()
 		button.text = _player_labels[player_id]
-		button.tooltip_text = button.text
 		button.clip_text = true
 		button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		button.toggle_mode = true
@@ -271,7 +274,7 @@ func _render_cards() -> void:
 		widget.render(data, _context, false, {"interaction_disabled": true, "display_only": true})
 		var first_face := widget.first_face_text()
 		var second_face := widget.second_face_text()
-		widget.tooltip_text = "Scored: %s\nOther half: %s" % (
+		widget.accessibility_name = "Scored: %s, Other half: %s" % (
 			[second_face, first_face] if widget.active_half_index == 1 else [first_face, second_face]
 		)
 
@@ -317,8 +320,10 @@ func _render_score() -> void:
 	var factors := ""
 	if not breakdown.is_empty():
 		factors = "%d × %s × %s × %s =" % [
-			int(breakdown.get("base_value", 0)), _ratio(breakdown.get("card_hand_factor", {})),
-			_ratio(breakdown.get("context_hand_factor", {})), _ratio(breakdown.get("field_factor", {})),
+			int(breakdown.get("base_value", 0)),
+			ScoringReference.decimal_text(breakdown.get("card_hand_factor", {})),
+			ScoringReference.decimal_text(breakdown.get("context_hand_factor", {})),
+			ScoringReference.decimal_text(breakdown.get("field_factor", {})),
 		]
 	var total := int(submission.get("provisional_score", 0))
 	var points := roundi(_score_progress * float(total))
@@ -341,12 +346,6 @@ func _show_score_message(message: String) -> void:
 	_score_prefix.show()
 	_score_slot.hide()
 	_score_unit.hide()
-
-
-func _ratio(factor: Dictionary) -> String:
-	var numerator := int(factor.get("numerator", 1))
-	var denominator := int(factor.get("denominator", 1))
-	return str(numerator) if denominator == 1 else "%d/%d" % [numerator, denominator]
 
 
 func _show_award(result: Dictionary, model: Dictionary) -> void:

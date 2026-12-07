@@ -46,7 +46,7 @@ static func populate_modes(option: OptionButton) -> void:
 
 
 static func apply(window: Window, mode: int) -> void:
-	if DisplayServer.get_name() == "headless":
+	if OS.has_feature("web") or DisplayServer.get_name() == "headless":
 		return
 	if mode == FULLSCREEN:
 		window.mode = Window.MODE_FULLSCREEN

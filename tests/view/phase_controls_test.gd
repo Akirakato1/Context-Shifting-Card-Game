@@ -253,19 +253,29 @@ func test_hand_builder_stages_eligible_cards_requires_half_choice_and_defaults_j
 	assert_eq(controls.staged_selection(&"c2").half_index, 0)
 	controls.choose_half(&"c2", 1)
 	assert_eq(controls.staged_selection(&"c2").half_index, 1)
+	assert_eq(controls.joker_draft_values(&"c4", 0), Vector3i(0, 0, 1))
+	var joker_art := controls.card_widget(&"c4").get_node("Artwork/TopHalf") as TextureRect
+	assert_true((joker_art.texture as AtlasTexture).atlas.resource_path.ends_with("/card_joker_blue.png"))
 	controls.click_card(&"c4")
-	var joker_choices: Array = controls.staged_selection(&"c4").joker_choices
-	assert_eq(joker_choices, [{"half_index": 0, "context": 0, "suit": 0}])
+	var joker_choices: Array = controls.staged_selection(&"c4").get("joker_choices", [])
+	assert_eq(joker_choices, [{"half_index": 0, "context": 0, "suit": 0, "rank": 1}])
 	assert_true(controls.card_widget(&"c4").joker_prompts_visible())
-	var joker_context: OptionButton = controls.card_widget(&"c4").get_node("Face/FirstChoices/Context")
-	var joker_suit: OptionButton = controls.card_widget(&"c4").get_node("Face/FirstChoices/Suit")
-	assert_eq(joker_context.item_count, 1)
-	assert_eq(joker_context.get_item_text(0), "Rise")
-	assert_eq([
-		joker_suit.get_item_text(0),
-		joker_suit.get_item_text(1),
-		joker_suit.get_item_text(2),
-	], ["Mountain", "Cloud", "Sea"])
+	var choices: Control = controls.card_widget(&"c4").get_node("Face/FirstChoices")
+	var context_row := choices.get_node("Context") as HBoxContainer
+	var suit_row := choices.get_node_or_null("SuitAndRank/Suit") as HBoxContainer
+	assert_true(context_row != null and suit_row != null)
+	if context_row == null or suit_row == null:
+		await _unmount(controls)
+		return
+	assert_eq(context_row.get_child_count(), 3)
+	assert_eq(suit_row.get_child_count(), 3)
+	assert_true(context_row.get_child(0).button_pressed)
+	assert_false(context_row.get_child(0).disabled)
+	assert_true(context_row.get_child(1).disabled and context_row.get_child(2).disabled)
+	assert_eq(suit_row.get_children().map(func(button): return button.accessibility_name), ["Mountain", "Cloud", "Sea"])
+	assert_true(suit_row.get_children().all(func(button): return button.icon != null))
+	assert_true(suit_row.get_child(0).button_pressed)
+	assert_true(suit_row.get_child(0).self_modulate.a > suit_row.get_child(2).self_modulate.a)
 	assert_true(controls.get_node("HandPlayControls/Preview/Heading").text.contains("PREVIEW"))
 	assert_true(controls.get_node("HandPlayControls/Preview/Authority").text.contains("host validates"))
 	controls.click_card(&"c4")
@@ -279,13 +289,17 @@ func test_hand_builder_stages_eligible_cards_requires_half_choice_and_defaults_j
 	hand[3].first["joker_rank"] = 5
 	var all_contexts := {"active_contexts": [0, 1, 2]}
 	controls.render(_model(3, hand, all_contexts))
-	var joker_rank: OptionButton = controls.card_widget(&"c4").get_node("Face/FirstChoices/Rank")
+	var joker_rank: OptionButton = controls.card_widget(&"c4").get_node("Face/FirstChoices/SuitAndRank/Rank")
 	assert_eq(joker_rank.item_count, 11)
 	joker_rank.item_selected.emit(7)
 	assert_true(intents.is_empty(), "Changing a Joker never sends a standalone command")
 	assert_true(controls.card_widget(&"c4").has_node("Face/FirstRankArt/Digit7"))
-	var joker_suit_picker: OptionButton = controls.card_widget(&"c4").get_node("Face/FirstChoices/Suit")
-	joker_suit_picker.item_selected.emit(2)
+	suit_row = controls.card_widget(&"c4").get_node("Face/FirstChoices/SuitAndRank/Suit")
+	suit_row.get_child(2).pressed.emit()
+	suit_row = controls.card_widget(&"c4").get_node("Face/FirstChoices/SuitAndRank/Suit")
+	assert_true(suit_row.get_child(2).button_pressed)
+	assert_eq(suit_row.get_child(2).self_modulate.a, 1.0)
+	assert_true(suit_row.get_child(1).self_modulate.a < 1.0)
 	controls.set_joker_choice(&"c4", 0, 2, 2, 11)
 	controls.render(_model(3, hand, all_contexts))
 	assert_true(controls.card_widget(&"c4").has_node("Face/FirstRankArt/Digit7"))
@@ -296,7 +310,7 @@ func test_hand_builder_stages_eligible_cards_requires_half_choice_and_defaults_j
 	assert_false(controls.has_staged_card(&"c4"))
 	controls.click_card(&"c4")
 	assert_eq(controls.staged_selection(&"c4").get("joker_choices", []), [{"half_index": 0, "context": 2, "suit": 2, "rank": 7}])
-	controls.card_widget(&"c4").get_node("Face/FirstChoices/Rank").item_selected.emit(0)
+	controls.card_widget(&"c4").get_node("Face/FirstChoices/SuitAndRank/Rank").item_selected.emit(0)
 	controls.get_node("HandPlayControls/ActionRow/SubmitButton").pressed.emit()
 	assert_eq(intents, [[&"stage_hand", {"cards": [{
 		"card_id": "c4", "half_index": 0,
@@ -305,16 +319,58 @@ func test_hand_builder_stages_eligible_cards_requires_half_choice_and_defaults_j
 	await _unmount(controls)
 
 
+func test_fresh_joker_matches_the_valid_context_before_and_after_first_flip_and_stage() -> void:
+	var table = await _mount_path(MATCH_SCREEN_PATH)
+	var controls: PhaseControls = table.get_node("PhaseControls")
+	for active in [GameTypes.Context.RISE, GameTypes.Context.FLOURISH]:
+		var card_id := StringName("fresh-%d" % active)
+		var joker := _joker()
+		joker.merge({"joker_context": GameTypes.Context.FALL, "effective_context": GameTypes.Context.FALL,
+			"effective_suit": GameTypes.Suit.MOUNTAIN, "effective_rank": 1}, true)
+		var model := _model(3, [_card(str(card_id), _half(active, 7, 0), joker)], {
+			"private_player_id": "p1", "active_context": active, "active_contexts": [active],
+		})
+		table.render(model)
+		var widget := controls.card_widget(card_id) as CardWidget
+		var hue := "card_joker_blue.png" if active == GameTypes.Context.RISE else "card_joker_green.png"
+		var art := widget.get_node("Artwork/BottomHalf") as TextureRect
+		assert_eq((art.texture as AtlasTexture).atlas.resource_path.get_file(), hue)
+		assert_true(widget.joker_choice_button(1, &"context", active).button_pressed)
+		var click := InputEventMouseButton.new()
+		click.button_index = MOUSE_BUTTON_RIGHT
+		click.pressed = true
+		widget._gui_input(click)
+		widget = controls.card_widget(card_id) as CardWidget
+		assert_true(widget.orientation_flipped)
+		art = widget.get_node("Artwork/TopHalf") as TextureRect
+		assert_eq((art.texture as AtlasTexture).atlas.resource_path.get_file(), hue)
+		assert_true(widget.joker_choice_button(1, &"context", active).button_pressed)
+		controls.click_card(card_id)
+		assert_eq(controls.staged_selection(card_id).get("half_index"), 1)
+		assert_eq(controls.staged_selection(card_id).get("joker_choices", []), [{
+			"half_index": 1, "context": active, "suit": GameTypes.Suit.MOUNTAIN, "rank": 1,
+		}])
+		widget = controls.card_widget(card_id) as CardWidget
+		art = widget.get_node("Artwork/TopHalf") as TextureRect
+		assert_eq((art.texture as AtlasTexture).atlas.resource_path.get_file(), hue)
+		assert_true(widget.joker_choice_button(1, &"context", active).button_pressed)
+	await _unmount(table)
+
+
 func test_joker_picker_requires_a_new_context_when_top_choice_becomes_inactive() -> void:
 	var table = await _mount_path(MATCH_SCREEN_PATH)
 	var controls = table.get_node("PhaseControls")
 	var hand := _hand()
 	var model := _model(3, hand, {"private_player_id": "p1", "active_context": 2, "active_contexts": [2]})
 	table.render(model)
-	var context: OptionButton = controls.card_widget(&"c4").get_node("Face/FirstChoices/Context")
-	assert_eq(context.item_count, 1)
-	assert_eq(context.get_item_id(0), 2)
-	assert_eq(context.get_item_text(0), "Fall")
+	var context := controls.card_widget(&"c4").get_node("Face/FirstChoices/Context") as HBoxContainer
+	assert_true(context != null)
+	if context == null:
+		await _unmount(table)
+		return
+	assert_eq(context.get_child_count(), 3)
+	assert_false(context.get_child(2).disabled)
+	assert_eq(context.get_child(2).accessibility_name, "Fall")
 	controls.click_card(&"c4")
 	assert_eq(controls.staged_selection(&"c4").joker_choices[0].context, 2)
 	controls.set_joker_choice(&"c4", 0, 1, 2, 7)
@@ -322,52 +378,71 @@ func test_joker_picker_requires_a_new_context_when_top_choice_becomes_inactive()
 	model.active_contexts = [0, 2]
 	table.render(model)
 	context = controls.card_widget(&"c4").get_node("Face/FirstChoices/Context")
-	assert_eq(context.item_count, 2)
-	assert_eq(context.get_item_id(1), 2)
-	assert_eq(context.get_item_text(1), "Fall")
-	context.item_selected.emit(1)
+	assert_false(context.get_child(0).disabled)
+	assert_true(context.get_child(1).disabled)
+	assert_false(context.get_child(2).disabled)
+	context.get_child(2).pressed.emit()
 	assert_eq(controls.staged_selection(&"c4").joker_choices[0].context, 2)
 	controls.set_joker_choice(&"c4", 0, 2, 2, 7)
 	model.active_context = 1
 	model.active_contexts = [1]
 	table.render(model)
 	context = controls.card_widget(&"c4").get_node("Face/FirstChoices/Context")
-	assert_eq(context.get_item_text(0), "Flourish")
-	assert_eq(context.selected, -1)
+	assert_eq(context.get_child(1).accessibility_name, "Flourish")
+	assert_true(context.get_child(2).button_pressed and context.get_child(2).disabled)
+	assert_false(context.get_child(1).button_pressed)
 	assert_false(controls.has_staged_card(&"c4"))
 	controls.click_card(&"c4")
 	assert_false(controls.has_staged_card(&"c4"))
-	context.item_selected.emit(0)
+	context.get_child(1).pressed.emit()
 	controls.click_card(&"c4")
 	assert_eq(controls.staged_selection(&"c4").joker_choices[0], {"half_index": 0, "context": 1, "suit": 2, "rank": 7})
-	var rank: OptionButton = controls.card_widget(&"c4").get_node("Face/FirstChoices/Rank")
+	context = controls.card_widget(&"c4").get_node("Face/FirstChoices/Context")
+	assert_true(context.get_child(1).button_pressed)
+	assert_true(context.get_child(1).icon != null)
+	var rank: OptionButton = controls.card_widget(&"c4").get_node("Face/FirstChoices/SuitAndRank/Rank")
 	rank.item_selected.emit(8)
 	assert_eq(controls.staged_selection(&"c4").joker_choices[0], {"half_index": 0, "context": 1, "suit": 2, "rank": 8})
 	await _unmount(table)
 
 
-func test_bottom_joker_keeps_inactive_context_and_cannot_flip_to_top() -> void:
+func test_flip_keeps_inactive_joker_choice_and_automatically_unstages_it() -> void:
 	var table = await _mount_path(MATCH_SCREEN_PATH)
 	var controls = table.get_node("PhaseControls")
 	var card_id := &"bottom-joker"
 	var hand := [_card(str(card_id), _half(0, 7, 0), _joker())]
 	hand[0]["eligible_half_indexes"] = [0, 1]
-	var model := _model(3, hand, {"private_player_id": "p1", "active_contexts": [0]})
+	var model := _model(3, hand, {
+		"private_player_id": "p1", "active_contexts": [0], "phase_deadline_msec": 30_000, "round_number": 1,
+	})
+	var drafts: Array[Array] = []
+	controls.intent_requested.connect(func(kind: StringName, payload: Dictionary):
+		if kind == &"update_hand_draft":
+			drafts.append(payload.cards)
+	)
 	table.render(model)
-	var context: OptionButton = controls.card_widget(card_id).get_node("Face/SecondChoices/Context")
-	assert_eq(context.item_count, 3)
-	if context.item_count == 3:
-		context.item_selected.emit(2)
-	else:
-		controls.set_joker_choice(card_id, 1, 2, 0)
+	var context := controls.card_widget(card_id).get_node("Face/SecondChoices/Context") as HBoxContainer
+	assert_true(context != null)
+	if context == null:
+		await _unmount(table)
+		return
+	assert_eq(context.get_child_count(), 3)
+	assert_true(context.get_children().all(func(button): return not button.disabled))
+	context.get_child(2).pressed.emit()
 	controls.right_click_card(card_id)
-	assert_false(controls.card_widget(card_id).orientation_flipped)
-	controls.sort_hand(2)
-	assert_false(controls.card_widget(card_id).orientation_flipped)
+	assert_true(controls.card_widget(card_id).orientation_flipped)
 	controls.click_card(card_id)
+	assert_false(controls.has_staged_card(card_id))
 	controls.right_click_card(card_id)
-	assert_eq(controls.staged_selection(card_id).half_index, 0)
-	assert_eq(controls.staged_selection(card_id).joker_choices[0].context, 2)
+	controls.click_card(card_id)
+	assert_true(controls.has_staged_card(card_id))
+	assert_eq(controls.staged_selection(card_id).get("half_index"), 0)
+	controls.right_click_card(card_id)
+	assert_true(controls.card_widget(card_id).orientation_flipped)
+	assert_false(controls.has_staged_card(card_id))
+	assert_eq(drafts.back(), [])
+	context = controls.card_widget(card_id).get_node("Face/SecondChoices/Context")
+	assert_true(context.get_child(2).button_pressed and context.get_child(2).disabled)
 	var mimics: Array = controls.observation_state().mimics
 	assert_false(mimics.is_empty())
 	if not mimics.is_empty():
@@ -376,10 +451,14 @@ func test_bottom_joker_keeps_inactive_context_and_cannot_flip_to_top() -> void:
 	model.active_contexts = [0, 2]
 	table.render(model)
 	controls.right_click_card(card_id)
+	controls.click_card(card_id)
+	controls.right_click_card(card_id)
 	assert_true(controls.card_widget(card_id).orientation_flipped)
 	assert_eq(controls.staged_selection(card_id).half_index, 1)
 	context = controls.card_widget(card_id).get_node("Face/SecondChoices/Context")
-	assert_eq(context.item_count, 2)
+	assert_false(context.get_child(0).disabled)
+	assert_true(context.get_child(1).disabled)
+	assert_true(context.get_child(2).button_pressed)
 	controls.set_joker_choice(card_id, 1, 1, 0)
 	assert_eq(controls.staged_selection(card_id).joker_choices[0].context, 2)
 	await _unmount(table)
@@ -722,6 +801,32 @@ func test_timed_staging_sends_each_new_draft_without_locking_edits() -> void:
 	controls.render(model)
 	assert_false(controls.has_staged_card(&"c2"))
 	assert_eq(intents[-1].payload.round_number, 4)
+	await _unmount(controls)
+
+
+func test_invalid_top_half_unstages_without_clearing_other_choices_or_flipping() -> void:
+	var controls = await _mount_controls()
+	var kept_pick := {"card_id": "c2", "half_index": 0, "joker_choices": []}
+	for deadline in [-1, 10000]:
+		for authoritative in [false, true]:
+			controls.render(_model(2, _hand(), {}))
+			var hand := _hand()
+			var model := _model(3, hand, {"phase_deadline_msec": deadline})
+			if authoritative:
+				model.private_staging.staged_submission = [{"card_id": "c1", "half_index": 0, "joker_choices": []}]
+			controls.render(model)
+			if not authoritative:
+				controls.click_card(&"c1")
+			controls.click_card(&"c2")
+			assert_eq(controls.staged_order(), [&"c1", &"c2"])
+			hand[0].first.effective_context = 1
+			hand[0].second.effective_context = 0
+			model.private_staging.staged_submission = []
+			controls.render(model)
+			assert_eq(controls.staged_order(), [&"c2"])
+			assert_eq(controls.staged_selection(&"c2"), kept_pick)
+			assert_false(controls.card_widget(&"c1").orientation_flipped)
+			assert_true(controls.get_node("HandPlayControls/Preview/Details").text.begins_with("Base 2"))
 	await _unmount(controls)
 
 

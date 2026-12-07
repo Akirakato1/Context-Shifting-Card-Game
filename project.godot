@@ -21,6 +21,10 @@ window/dpi/allow_hidpi=true
 window/stretch/mode="canvas_items"
 window/stretch/aspect="keep"
 
+[network]
+
+limits/tcp/connect_timeout_seconds=3
+
 [rendering]
 
 renderer/rendering_method="gl_compatibility"

@@ -7,6 +7,8 @@ signal command_blocked(kind: StringName, reason: StringName)
 
 var _session: Variant
 var _input_locked := false
+# A reloaded client can reclaim a seat whose earlier command IDs are still remembered.
+var _request_namespace := Crypto.new().generate_random_bytes(16).hex_encode()
 var _next_id := 1
 var _in_flight_by_kind: Dictionary = {}
 var _kind_by_request: Dictionary = {}
@@ -37,8 +39,9 @@ func send(kind: StringName, payload: Dictionary = {}, allow_overlap: bool = fals
 	if _in_flight_by_kind.has(kind) and not allow_overlap:
 		command_blocked.emit(kind, &"duplicate_in_flight")
 		return ""
-	var message_id := "ui-message-%d" % _next_id
-	var command_id := "ui-command-%d" % _next_id
+	var request_id := "%s-%d" % [_request_namespace, _next_id]
+	var message_id := "ui-message-" + request_id
+	var command_id := "ui-command-" + request_id
 	_next_id += 1
 	var command := {
 		"command_id": command_id,

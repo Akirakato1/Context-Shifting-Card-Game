@@ -53,9 +53,15 @@ enum Phase {
 }
 
 const MAIN_2_REVIEW_MSEC_PER_PLAYER := 3000
+const TOMATO_FLIGHT_MIN_MSEC := 200
+const TOMATO_FLIGHT_MAX_MSEC := 800
+const TOMATO_FLIGHT_DEFAULT_MSEC := 700
+const PIANO_NOTE_MIN := 48
+const PIANO_NOTE_MAX := 72
 const AVATAR_IDS := [
 	"avatar_1", "avatar_2", "avatar_3", "avatar_4", "avatar_5", "avatar_6",
-	"avatar_8", "avatar_9", "avatar_10", "avatar_11",
+	"avatar_8", "avatar_9", "avatar_10", "avatar_11", "avatar_12", "avatar_13", "avatar_14",
+	"avatar_15",
 ]
 
 

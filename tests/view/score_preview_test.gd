@@ -93,7 +93,7 @@ func test_cockpit_preview_matches_host_after_snapshot_decoration_and_network_rou
 	assert_eq(Preview.new().evaluate(locked_model, []).get("score_breakdown", {}), expected)
 	var components := [
 		{"rank": 5, "suit": 2, "joker": false}, {"rank": 5, "suit": 2, "joker": false},
-		{"rank": 0, "suit": 2, "joker": true},
+		{"rank": 1, "suit": 2, "joker": true},
 	]
 	assert_eq(expected.base_components, components)
 
@@ -129,14 +129,14 @@ func test_local_joker_edits_preview_the_buffed_straight_before_host_validation()
 		intents.append({"kind": kind, "payload": payload})
 	)
 	var factors := controls.get_node("HandPlayControls/Preview/Factors")
-	assert_eq(factors.get_node("HandName").text, "High Card")
+	assert_eq(factors.get_node("Hand/Name").text, "High Card")
 	controls.set_joker_choice(&"joker", 0, 0, 0, 5)
-	assert_eq(factors.get_node("HandName").text, "Four-card Straight")
-	assert_eq(factors.get_node("HandValue").text, "5/2")
-	assert_eq(factors.get_node("BaseValue").text, "9")
+	assert_eq(factors.get_node("Hand/Name").text, "Four-card Straight")
+	assert_eq(factors.get_node("Hand/Value").text, "2.5")
+	assert_eq(factors.get_node("Base/Value").text, "9")
 	assert_eq(joker.joker_rank, 10)
 	assert_true(intents.is_empty())
-	var total := int(factors.get_node("TotalValue").text)
+	var total := int(factors.get_node("Total/Value").text)
 	controls.get_node("HandPlayControls/ActionRow/SubmitButton").pressed.emit()
 	assert_eq(intents.size(), 1)
 	if intents.size() == 1:
@@ -150,7 +150,7 @@ func test_local_joker_edits_preview_the_buffed_straight_before_host_validation()
 	await Engine.get_main_loop().process_frame
 
 
-func test_cockpit_values_each_own_a_named_contribution_table() -> void:
+func test_cockpit_clauses_each_own_a_named_contribution_table() -> void:
 	var controls = CONTROLS.instantiate()
 	controls.table_cockpit = true
 	Engine.get_main_loop().root.add_child(controls)
@@ -171,21 +171,27 @@ func test_cockpit_values_each_own_a_named_contribution_table() -> void:
 	await Engine.get_main_loop().process_frame
 	var factors := controls.get_node("HandPlayControls/Preview/Factors")
 	for key in ["Base", "Hand", "Context", "Field", "Total"]:
-		var number := factors.get_node_or_null("%sValue" % key)
-		assert_true(number != null, "%s needs its own hover target" % key)
-		if number == null:
+		var clause := factors.get_node_or_null(key) as Control
+		assert_true(clause != null, "%s needs its own hover target" % key)
+		if clause == null:
 			continue
+		var title_rect := (clause.get_node("Name") as Label).get_global_rect()
+		var number_rect := (clause.get_node("Value") as Label).get_global_rect()
+		var gap_x := (title_rect.end.x + number_rect.position.x) / 2.0
 		var motion := InputEventMouseMotion.new()
-		motion.position = number.get_global_rect().get_center()
 		var viewport: Viewport = controls.get_viewport()
-		viewport.push_input(motion, true)
-		assert_eq(viewport.gui_get_hovered_control(), number, "%s must receive pointer hover" % key)
-		var tooltip = number._make_custom_tooltip("")
+		for point in [title_rect.get_center(), Vector2(gap_x, title_rect.get_center().y), number_rect.get_center()]:
+			motion.position = point
+			viewport.push_input(motion, true)
+			assert_eq(viewport.gui_get_hovered_control(), clause, "%s must open its table across the whole clause" % key)
+		assert_eq(clause.tooltip_text, "%s contributions" % key)
+		var tooltip = clause._make_custom_tooltip("")
 		assert_true(tooltip is PanelContainer)
 		var table := tooltip.get_child(0) as GridContainer
 		assert_eq(table.columns, 2)
 		if key == "Base":
-			assert_eq(table.get_child(2).tooltip_text, "Rank 5 · Sea")
+			assert_eq(table.get_child(2).accessibility_name, "Rank 5 · Sea")
+			assert_eq(table.get_child(2).get_tooltip(), "")
 			assert_true(table.get_child(2).get_parsed_text().begins_with("Rank 5 · "))
 			assert_eq(table.get_child(3).text, "5")
 		if key == "Hand":
@@ -193,9 +199,9 @@ func test_cockpit_values_each_own_a_named_contribution_table() -> void:
 			assert_eq(table.get_child(3).text, "2")
 		if key == "Field":
 			assert_eq(table.get_child(4).get_parsed_text(), "Heavy Fog")
-			assert_eq(table.get_child(5).text, "-1/2")
+			assert_eq(table.get_child(5).text, "-0.5")
 			assert_eq(table.get_child(6).get_parsed_text(), "Minimum factor")
-			assert_eq(table.get_child(7).text, "+1/2")
+			assert_eq(table.get_child(7).text, "+0.5")
 		tooltip.free()
 	controls.queue_free()
 	await Engine.get_main_loop().process_frame
@@ -222,14 +228,14 @@ func test_cockpit_names_the_scored_hand_and_context_in_the_formula() -> void:
 	})
 	await Engine.get_main_loop().process_frame
 	var factors := controls.get_node("HandPlayControls/Preview/Factors")
-	var hand_name := factors.get_node_or_null("HandName") as Label
-	var context_name := factors.get_node_or_null("ContextName") as Label
+	var hand_name := factors.get_node_or_null("Hand/Name") as Label
+	var context_name := factors.get_node_or_null("Context/Name") as Label
 	assert_true(hand_name != null and context_name != null)
 	if hand_name != null and context_name != null:
 		assert_eq(hand_name.text, "Full House + Five-card Flush")
 		assert_eq(context_name.text, "Four Renaissance")
-		assert_eq(factors.get_node("ContextValue").rows[1][0], "Four Renaissance (4 Rise / 4 Flourish)")
-		assert_eq(factors.get_node("HandValue").text, "19/4")
+		assert_eq(factors.get_node("Context").rows[1][0], "Four Renaissance (4 Rise / 4 Flourish)")
+		assert_eq(factors.get_node("Hand/Value").text, "4.75")
 	controls.render({"phase": 3, "submission_preview": {"score_breakdown": {"base_value": 6}}})
 	if context_name != null:
 		assert_eq(context_name.text, "No Context Pattern")

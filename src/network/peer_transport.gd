@@ -17,6 +17,10 @@ func join_room(_signaling_url: String, _code: String, _role: String) -> Error:
 	return ERR_UNAVAILABLE
 
 
+func close_room() -> Error:
+	return ERR_UNAVAILABLE
+
+
 func send(_peer_id: String, _bytes: PackedByteArray) -> Error:
 	return ERR_UNAVAILABLE
 

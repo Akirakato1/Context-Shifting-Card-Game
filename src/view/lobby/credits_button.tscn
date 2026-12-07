@@ -29,7 +29,7 @@ script = ExtResource("1_script")
 
 [node name="CreditsDialog" type="AcceptDialog" parent="."]
 title = "Credits"
-size = Vector2i(660, 530)
+size = Vector2i(660, 610)
 visible = false
 transient = true
 exclusive = true
@@ -52,6 +52,7 @@ theme_override_fonts/bold_font = SubResource("Font_credits_bold")
 theme_override_font_sizes/normal_font_size = 23
 theme_override_font_sizes/bold_font_size = 25
 bbcode_enabled = true
+scroll_active = true
 text = "[b]Zeitklus: The Cycle of Ages[/b]
 Made by anarchira and akts625
 
@@ -65,10 +66,20 @@ Made by anarchira and akts625
 [url=https://freesound.org/people/ldezem/sounds/386174/]Chain pulley 750kg - Chain pull[/url] by ldezem
 [url=https://freesound.org/people/RanneM/sounds/475557/]Bip.wav[/url] by Ranne Madsen
 [url=https://freesound.org/people/Jacco18/sounds/419023/]acess denied buzz[/url] by Jacco18
+[url=https://freesound.org/people/Gimp_Revival/sounds/588570/]Clown Horn (Single Honk)[/url] by Gimp_Revival
+[url=https://freesound.org/people/qubodup/sounds/861826/]Squeaky Toy 8[/url] by qubodup
+[url=https://freesound.org/people/reasanka/sounds/433567/]cartoon slide sound effect[/url] by reasanka
+[url=https://freesound.org/people/kaydinhamby/sounds/382637/]Tomato Squish.wav[/url] by kaydinhamby
+[url=https://freesound.org/people/HonorHunter/sounds/271666/]Tomato squish;wet.wav[/url] by HonorHunter
+[url=https://freesound.org/people/zolopher/sounds/44203/]splat.wav[/url] by zolopher
+[url=https://freesound.org/people/Sadiquecat/sounds/802449/]Stick - Reverse Whooshes (flying object)[/url] by Sadiquecat
 Freesound clips licensed under [url=https://creativecommons.org/publicdomain/zero/1.0/]CC0 1.0[/url]
+[url=https://github.com/sfzinstruments/SalamanderGrandPiano]Salamander Grand Piano v3[/url] by Alexander Holm ([url=https://creativecommons.org/licenses/by/3.0/]CC BY 3.0[/url]). Samples trimmed, converted to mono, level-matched, and looped for playback.
 
 [b]Typeface[/b]
 [url=https://www.fontspace.com/mountain-king-font-f119642]Mountain King Regular[/url] by Michael W. Moss ([url=https://creativecommons.org/licenses/by/4.0/]CC BY 4.0[/url])
+[url=https://github.com/notofonts/music]Noto Music[/url] by The Noto Project Authors ([url=https://openfontlicense.org/open-font-license-official-text/]SIL OFL 1.1[/url])
+[url=https://dejavu-fonts.github.io/]DejaVu Sans[/url] by the DejaVu Fonts project ([url=https://dejavu-fonts.github.io/License.html]font license[/url])
 
 [b]Technology[/b]
 [url=https://godotengine.org/license/]Godot Engine[/url] and [url=https://github.com/godotengine/webrtc-native]Godot WebRTC Native[/url]"

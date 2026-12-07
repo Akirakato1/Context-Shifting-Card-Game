@@ -4,6 +4,8 @@ const APP_PATH := "res://src/view/app/app_root.tscn"
 const GameTypes = preload("res://src/core/common/game_types.gd")
 const AbilityCatalog := preload("res://src/core/abilities/ability_catalog.gd")
 const AbilityState := preload("res://src/core/abilities/ability_state.gd")
+const GameplayPreferences := preload("res://src/view/app/gameplay_preferences.gd")
+const NetworkDiagnostics := preload("res://src/network/network_diagnostics.gd")
 
 
 class FakeSession extends RefCounted:
@@ -43,6 +45,93 @@ func test_app_closes_an_active_session_when_it_leaves_the_tree() -> void:
 	assert_true(session.closed)
 
 
+func test_hosted_easter_egg_recognizes_the_complete_key_sequence() -> void:
+	var app = await _mount_app()
+	var session := FakeSession.new()
+	app.bind_session(session)
+	var model := _match_model()
+	model["screen_id"] = "match"
+	model["can_toggle_zetty"] = true
+	app.present_state(model)
+	var table: Control = app.get_node("SafeArea/ScreenHost/MatchScreen")
+	var sequence := [KEY_Z, KEY_E, KEY_T, KEY_T, KEY_Y, KEY_O, KEY_N, KEY_E, KEY_G, KEY_A, KEY_I]
+	for key in [KEY_Z, KEY_E, KEY_Q] + sequence.slice(0, -1):
+		var event := InputEventKey.new()
+		event.keycode = key
+		event.pressed = true
+		app.get_viewport().push_input(event)
+	assert_true(session.submissions.is_empty())
+	var final_key := InputEventKey.new()
+	final_key.keycode = KEY_I
+	final_key.pressed = true
+	app.get_viewport().push_input(final_key)
+	assert_eq(session.submissions.size(), 1)
+	if not session.submissions.is_empty():
+		assert_eq(session.submissions[0].command.kind, "toggle_zetty")
+	assert_false(table.get_node("PracticeCompanion").visible, "Wait for the authoritative toggle")
+	session.events_applied.emit([{"kind": "zetty_toggled", "payload": {"player_id": "p1", "enabled": true}}], 1)
+	model["local_zetty_enabled"] = true
+	session.snapshot_applied.emit(model, 1)
+	assert_true(table.get_node("PracticeCompanion").visible)
+	var notice := table.get_node_or_null("ZettyNotice") as Control
+	assert_true(notice != null and notice.visible)
+	if notice != null:
+		assert_true(str(notice.get_node("Message").text).contains("Mira"))
+	await _unmount(app)
+
+
+func test_last_place_zetty_hint_survives_lobby_changes_and_app_restarts() -> void:
+	var path := "user://shift-test-zetty-history-%d.cfg" % Time.get_ticks_usec()
+	var app = load(APP_PATH).instantiate()
+	app.gameplay_preferences = GameplayPreferences.new(path)
+	Engine.get_main_loop().root.add_child(app)
+	var finish := {
+		"phase": GameTypes.Phase.COMPLETE, "room_code": "ABC234",
+		"private_player_id": "guest", "winner_id": "host",
+		"players": [
+			{"player_id": "host", "name": "Host", "match_score": 1000},
+			{"player_id": "guest", "name": "Guest", "match_score": 20},
+		],
+	}
+	var hint_path := "SafeArea/ScreenHost/ResultsScreen/ZettyHint"
+	app.present_state(finish)
+	assert_false(app.get_node(hint_path).visible)
+	assert_false(FileAccess.file_exists(path), "An ineligible result does not save the hint")
+	finish["show_last_place_zetty_hint"] = true
+	app.present_state(finish)
+	assert_true(app.get_node(hint_path).visible)
+	app.present_state(finish.duplicate(true))
+	assert_true(app.get_node(hint_path).visible, "A refreshed result keeps the first hint open")
+	var saved := FileAccess.file_exists(path)
+	assert_true(saved, "Showing the hint saves a local record")
+
+	app.show_screen(&"menu")
+	finish.room_code = "XYZ678"
+	finish.private_player_id = "returning-player"
+	finish.players[1].player_id = finish.private_player_id
+	app.present_state(finish)
+	assert_false(app.get_node(hint_path).visible, "The next lobby does not repeat the hint")
+	await _unmount(app)
+
+	app = load(APP_PATH).instantiate()
+	app.gameplay_preferences = GameplayPreferences.new(path)
+	Engine.get_main_loop().root.add_child(app)
+	app.present_state(finish)
+	assert_false(app.get_node(hint_path).visible, "Reloading the app preserves the record")
+	await _unmount(app)
+
+	if saved:
+		assert_eq(DirAccess.remove_absolute(ProjectSettings.globalize_path(path)), OK)
+	app = load(APP_PATH).instantiate()
+	app.gameplay_preferences = GameplayPreferences.new(path)
+	Engine.get_main_loop().root.add_child(app)
+	app.present_state(finish)
+	assert_true(app.get_node(hint_path).visible, "Clearing local data allows the hint to return")
+	await _unmount(app)
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+
+
 func test_menu_opens_separate_create_and_join_forms_and_returns() -> void:
 	var app = await _mount_app()
 	var host: Control = app.get_node("SafeArea/ScreenHost")
@@ -65,23 +154,27 @@ func test_menu_opens_separate_create_and_join_forms_and_returns() -> void:
 		var choices := picker.get_node("Choices") as GridContainer
 		assert_true(choices != null, "The avatar picker uses a two-row grid")
 		if choices != null:
-			assert_eq(choices.columns, 6)
+			assert_eq(choices.columns, 7)
 		var portraits := {
 			"avatar_6": "avatar_6_front.png",
 			"avatar_9": "avatar_9_front.png", "avatar_10": "avatar_10_front.png",
-			"avatar_11": "avatar_11_front.png",
+			"avatar_11": "avatar_11_front.png", "avatar_12": "avatar_12_front.png",
+			"avatar_13": "avatar_13_front.png", "avatar_14": "avatar_14_front.png",
+			"avatar_15": "avatar_15_front.png",
 		}
-		assert_eq(picker.get_node("Choices").get_child_count(), 10)
+		assert_eq(choices.get_child_count(), GameTypes.AVATAR_IDS.size())
 		assert_false(choices.has_node("avatar_7"))
 		for id: String in portraits:
 			var avatar := picker.get_node_or_null("Choices/" + id) as Button
 			assert_true(avatar != null, "%s is selectable" % id)
 			if avatar != null:
 				assert_eq(avatar.icon.resource_path.get_file(), portraits[id])
-		var newest := picker.get_node_or_null("Choices/avatar_11") as Button
-		if newest != null:
-			newest.pressed.emit()
-		assert_eq(host.get_child(0).avatar_id(), "avatar_11")
+				assert_eq(avatar.tooltip_text, "")
+		var mocha := picker.get_node_or_null("Choices/avatar_15") as Button
+		if mocha != null:
+			assert_eq(mocha.accessibility_name, "Mocha")
+			mocha.pressed.emit()
+		assert_eq(host.get_child(0).avatar_id(), "avatar_15")
 		var back: Button = host.get_child(0).get_node("Content/BackButton")
 		back.pressed.emit()
 		assert_eq(app.current_screen_id(), &"menu")
@@ -89,24 +182,27 @@ func test_menu_opens_separate_create_and_join_forms_and_returns() -> void:
 		assert_eq(app.current_screen_id(), &"join_lobby")
 		assert_true(host.get_child(0).get_node("Content/JoinPanel").visible)
 		assert_false(host.get_child(0).get_node("Content/HostButton").visible)
-		var selected := host.get_child(0).get_node_or_null("Content/AvatarPicker/Choices/avatar_11") as Button
+		var selected := host.get_child(0).get_node_or_null("Content/AvatarPicker/Choices/avatar_15") as Button
 		assert_true(selected != null and selected.button_pressed)
 	await _unmount(app)
 
 
-func test_avatar_picker_combines_mascot_frames_and_shows_portrait_names() -> void:
+func test_avatar_picker_combines_mascot_frames_and_labels_portraits() -> void:
 	var app = await _mount_app()
 	var menu: Control = app.get_node("SafeArea/ScreenHost/MainMenuScreen")
 	menu.set_page(&"create_lobby", "Guest", "avatar_8_2")
 	var choices := menu.get_node("Content/AvatarPicker/Choices") as GridContainer
 	assert_false(choices.has_node("avatar_8_2"))
-	assert_eq(choices.get_node("avatar_3").tooltip_text, "John Smith")
-	assert_eq(choices.get_node("avatar_5").tooltip_text, "Traveler")
-	assert_eq(choices.get_node("avatar_9").tooltip_text, "Max Planck")
+	assert_eq(choices.get_node("avatar_3").accessibility_name, "John Smith")
+	assert_eq(choices.get_node("avatar_5").accessibility_name, "Traveler")
+	assert_eq(choices.get_node("avatar_9").accessibility_name, "Max Planck")
+	var glorpicus := choices.get_node_or_null("avatar_12") as Button
+	assert_true(glorpicus != null and glorpicus.accessibility_name == "Glorpicus")
+	assert_eq(choices.get_node("avatar_14").accessibility_name, "Leibniz")
 	assert_eq(menu.avatar_id(), "avatar_8")
 	var mascot := choices.get_node("avatar_8") as Button
 	assert_true(mascot.button_pressed)
-	assert_eq(mascot.tooltip_text, "Aldoro Einstein")
+	assert_eq(mascot.accessibility_name, "Aldoro Einstein")
 	var animation := mascot.icon as AnimatedTexture
 	assert_true(animation != null, "The shared Mascot portrait should animate")
 	if animation != null:
@@ -249,22 +345,33 @@ func test_general_settings_update_match_speed_and_save_audio_levels() -> void:
 	var ambient: HSlider = settings.get_node("Content/Ambient/Slider")
 	var effects: HSlider = settings.get_node("Content/SoundEffects/Slider")
 	var music: HSlider = settings.get_node("Content/Music/Slider")
+	var widgets := settings.get_node_or_null("Content/WidgetSounds/Slider") as HSlider
+	assert_true(widgets != null, "The settings menu has a volume slider for widgets")
+	if widgets == null:
+		await _unmount(app)
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(saved))
+		return
+	assert_eq(widgets.value, 100.0)
 	ambient.value = 0
 	effects.value = 50
 	music.value = 25
+	widgets.value = 35
 
 	var ambient_bus := AudioServer.get_bus_index(&"Ambient")
 	var effects_bus := AudioServer.get_bus_index(&"Sound Effects")
 	var music_bus := AudioServer.get_bus_index(&"Music")
+	var widgets_bus := AudioServer.get_bus_index(&"Widgets")
 	assert_true(AudioServer.is_bus_mute(ambient_bus))
 	assert_true(is_equal_approx(AudioServer.get_bus_volume_db(effects_bus), linear_to_db(0.5)))
 	assert_true(is_equal_approx(AudioServer.get_bus_volume_db(music_bus), linear_to_db(0.25)))
+	assert_true(is_equal_approx(AudioServer.get_bus_volume_db(widgets_bus), linear_to_db(0.35)))
 	assert_eq(table.get_node("DrawAnimation").get("playback_speed"), 2.0)
 	var restored = preference_script.new(saved)
 	assert_eq(restored.draw_speed, 2)
 	assert_eq(restored.volume(&"Ambient"), 0)
 	assert_eq(restored.volume(&"Sound Effects"), 50)
 	assert_eq(restored.volume(&"Music"), 25)
+	assert_eq(restored.volume(&"Widgets"), 35)
 	await _unmount(app)
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(saved))
 	preference_script.new(saved).apply_audio()
@@ -436,9 +543,23 @@ func test_tutorial_button_opens_lessons_and_leaving_resets_progress() -> void:
 		var content := match_screen.get_node("Tutorial/Margin/Content")
 		assert_true(match_screen.get_node("Tutorial").visible)
 		assert_eq(content.get_node("Title").text, "Welcome to Zeitklus")
+		for title in ["Two halves make one card", "The context clock", "The four piles", "How a round is won",
+			"How context hands score", "Find your controls", "Open Rules & Cards"]:
+			content.get_node("Next").pressed.emit()
+			assert_eq(content.get_node("Title").text, title)
+		assert_false(content.get_node("Next").visible)
 		content.get_node("Next").pressed.emit()
-		assert_eq(content.get_node("Title").text, "Find your controls")
-		content.get_node("Next").pressed.emit()
+		assert_eq(content.get_node("Title").text, "Open Rules & Cards")
+		match_screen.get_node("HelpButton").pressed.emit()
+		var rules: Control = match_screen.get_node("RulesAndCardsModal")
+		var tabs := rules.find_child("RulesTabs", true, false) as TabContainer
+		assert_true(rules.visible)
+		assert_eq(content.get_node("Title").text, "Open Rules & Cards")
+		assert_eq(tabs.get_tab_title(tabs.current_tab), "Hand Shapes")
+		assert_eq(tabs.get_tab_title(2), "Context Hands")
+		assert_eq(tabs.get_tab_title(3), "Ability Cards")
+		rules.close()
+		assert_eq(content.get_node("Title").text, "Read your abilities")
 		content.get_node("Next").pressed.emit()
 		assert_eq(content.get_node("Title").text, "Play a field ability")
 		assert_false(content.get_node("Next").visible)
@@ -546,9 +667,10 @@ func test_practice_public_field_uses_the_live_clock_animation() -> void:
 	await _unmount(app)
 
 
-func test_observer_gets_a_brief_nerf_and_no_manipulation_animation() -> void:
+func test_main_two_observer_sees_who_cast_the_nerf_without_private_card_animation() -> void:
 	var app = await _mount_app()
 	var model := _match_model()
+	model["phase"] = GameTypes.Phase.MAIN_2
 	model["private_player_id"] = "p2"
 	model.players.append({"player_id": "p3", "name": "West", "seat_index": 2,
 		"active": true, "connected": true, "spectator": false})
@@ -562,10 +684,48 @@ func test_observer_gets_a_brief_nerf_and_no_manipulation_animation() -> void:
 			"source_player_id": "p1", "target_player_id": "p3", "category_id": "family",
 			"numerator": -2, "denominator": 1}},
 	])
-	assert_eq(effects.get_node("EffectTitle").text, "Nerf applied")
-	assert_false(effects.get_node("EffectDetail").visible)
+	assert_eq(effects.get_node("EffectTitle").text, "Family Nerf")
+	var detail := effects.get_node("EffectDetail") as RichTextLabel
+	assert_true(detail.visible and detail.get_parsed_text().contains("Mira → West  ·  Family -2"))
 	assert_eq(effects.get("_cards").size(), 0)
 	assert_eq(effects.get("_pending").size(), 0)
+	await _unmount(app)
+
+
+func test_main_two_keeps_incoming_nerf_visible_and_identifies_a_queued_self_buff() -> void:
+	var app = await _mount_app()
+	var session := FakeSession.new()
+	app.bind_session(session)
+	var model := _match_model()
+	model["phase"] = GameTypes.Phase.MAIN_2
+	model["screen_id"] = "match"
+	app.show_screen(&"match", model)
+	var screen: Control = app.get_node("SafeArea/ScreenHost").get_child(0)
+	var effects: Control = screen.get_node("AbilityEffects")
+	var sequence: int = app.presentation_state.sequence() + 1
+	session.events_applied.emit([
+		{"kind": "factor_modifier_applied", "payload": {"source_definition_id": "family_nerf",
+			"source_player_id": "p2", "target_player_id": "p1", "category_id": "family",
+			"numerator": -1, "denominator": 2}},
+		{"kind": "factor_modifier_applied", "payload": {"source_definition_id": "family_buff",
+			"source_player_id": "p1", "target_player_id": "p1", "category_id": "family",
+			"numerator": 1, "denominator": 2}},
+	], sequence)
+	session.snapshot_applied.emit(model, sequence)
+	var title := effects.get_node("EffectTitle") as Label
+	var detail := effects.get_node("EffectDetail") as RichTextLabel
+	assert_eq(title.text, "Family Nerf")
+	assert_true(detail.get_parsed_text().contains("North → You  ·  Family -0.5"))
+	var timeline: Tween = effects.get("_timeline")
+	assert_true(timeline != null)
+	if timeline != null:
+		timeline.pause()
+		timeline.custom_step(1.8)
+		assert_true(title.visible and title.text == "Family Nerf" and title.modulate.a > 0.7)
+		timeline.custom_step(1.0)
+		assert_eq(title.text, "Family Buff")
+		assert_true(detail.get_parsed_text().contains("You → yourself  ·  Family +0.5"))
+	assert_eq(effects.mouse_filter, Control.MOUSE_FILTER_IGNORE)
 	await _unmount(app)
 
 
@@ -658,6 +818,28 @@ func test_connection_banner_uses_player_friendly_failure_text() -> void:
 	assert_false(label.text.contains("direct_connection_failed"))
 	session.session_failed.emit("relay_unavailable")
 	assert_true(label.text.contains("relay fallback was unavailable"))
+	await _unmount(app)
+
+
+func test_create_and_join_errors_offer_a_copyable_connection_report() -> void:
+	var app = await _mount_app()
+	for page: StringName in [&"create_lobby", &"join_lobby"]:
+		app.show_screen(page)
+		var session := FakeSession.new()
+		app.bind_session(session)
+		var screen := app.get_node("SafeArea/ScreenHost").get_child(0) as MainMenuScreen
+		var copy := screen.get_node_or_null("Content/CopyConnectionReport") as Button
+		assert_true(copy != null, "Room forms should have a copy report button")
+		if copy == null:
+			continue
+		assert_false(copy.visible)
+		NetworkDiagnostics.log_event("host", "signaling_websocket_timeout")
+		session.session_failed.emit("signaling_timeout")
+		assert_true(copy.is_visible_in_tree())
+		assert_true(str(screen.get("_connection_report")).contains("signaling_websocket_timeout"))
+		screen.set_busy(true, "Trying again…")
+		assert_false(copy.visible)
+		assert_eq(screen.get("_connection_report"), "")
 	await _unmount(app)
 
 

@@ -37,9 +37,27 @@ const PACK_FALLBACKS := {
 	&"unprime": CARD_PACK + "dice_shake_01.wav",
 	&"play": CARD_PACK + "card_place_01.wav",
 }
+const CLOWN_HORN := preload("res://assets/sound_effects/clown_horn.wav")
+const CLOWN_SQUEAK := preload("res://assets/sound_effects/clown_squeak.wav")
+const CLOWN_WHISTLE := preload("res://assets/sound_effects/clown_whistle.wav")
+const CLOWN_CUES := {
+	&"hover": [CLOWN_SQUEAK, -23.0, 1.42],
+	&"select": [CLOWN_SQUEAK, -16.0, 1.05],
+	&"flip": [CLOWN_WHISTLE, -16.0, 1.46],
+	&"shuffle": [CLOWN_WHISTLE, -17.0, 1.12],
+	&"drag": [CLOWN_SQUEAK, -18.0, 0.81],
+	&"drop": [CLOWN_HORN, -21.0, 1.50],
+	&"invalid": [CLOWN_HORN, -20.0, 1.25],
+	&"prime": [CLOWN_WHISTLE, -14.0, 1.27],
+	&"unprime": [CLOWN_SQUEAK, -18.0, 0.65],
+	&"play": [CLOWN_HORN, -13.0, 1.0],
+	&"target": [CLOWN_SQUEAK, -14.0, 1.24],
+}
 const HOVER_COOLDOWN_MSEC := 95
 
+var clown_mode := false
 var _players: Dictionary[StringName, AudioStreamPlayer] = {}
+var _clown_players: Dictionary[StringName, AudioStreamPlayer] = {}
 var _mouse_motion_id := 0
 var _last_hover_motion := -1
 var _last_hover_msec := -HOVER_COOLDOWN_MSEC
@@ -52,7 +70,10 @@ func _ready() -> void:
 		if not ResourceLoader.exists(path):
 			path = PACK_FALLBACKS.get(cue, "")
 		if not path.is_empty() and ResourceLoader.exists(path):
-			_add_player(cue, load(path) as AudioStream, settings[1], settings[2])
+			_players[cue] = _add_player(str(cue), load(path) as AudioStream, settings[1], settings[2])
+	for cue: StringName in CLOWN_CUES:
+		var settings: Array = CLOWN_CUES[cue]
+		_clown_players[cue] = _add_player("Clown_" + str(cue), settings[0], settings[1], settings[2])
 	for cue in [&"draw", &"deal"]:
 		if _players.has(cue):
 			_players[cue].max_polyphony = 2
@@ -85,7 +106,9 @@ func _input(event: InputEvent) -> void:
 
 
 func play(cue: StringName) -> void:
-	var player: AudioStreamPlayer = _players.get(cue)
+	var regular_cue := &"select" if cue == &"target" else cue
+	var clown_player: AudioStreamPlayer = _clown_players.get(cue) if clown_mode else null
+	var player: AudioStreamPlayer = clown_player if clown_player != null else _players.get(regular_cue)
 	if player == null:
 		return
 	if cue == &"hover":
@@ -95,15 +118,15 @@ func play(cue: StringName) -> void:
 			return
 		_last_hover_msec = now
 		_last_hover_motion = _mouse_motion_id
-	player.play(float(CUES[cue][3]))
+	player.play(0.0 if clown_player != null else float(CUES[regular_cue][3]))
 
 
-func _add_player(cue: StringName, stream: AudioStream, volume_db: float, pitch: float) -> void:
+func _add_player(node_name: String, stream: AudioStream, volume_db: float, pitch: float) -> AudioStreamPlayer:
 	var player := AudioStreamPlayer.new()
-	player.name = str(cue)
+	player.name = node_name
 	player.stream = stream
 	player.volume_db = volume_db
 	player.pitch_scale = pitch
 	player.bus = GameplayPreferences.SOUND_EFFECTS
 	add_child(player)
-	_players[cue] = player
+	return player

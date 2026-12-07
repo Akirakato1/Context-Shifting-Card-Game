@@ -2,10 +2,9 @@ extends "res://tests/test_case.gd"
 
 const OVERLAY := preload("res://src/view/match/targeting_overlay.tscn")
 const SEAT := preload("res://src/view/match/player_seat.tscn")
-const BOARD_TARGETS := preload("res://src/view/match/table_ability_targets.gd")
 
 
-func test_player_workflow_uses_board_inputs_without_the_legacy_dimmer() -> void:
+func test_player_workflow_uses_portrait_inputs_without_the_legacy_dimmer() -> void:
 	var overlay := OVERLAY.instantiate() as TargetingOverlay
 	Engine.get_main_loop().root.add_child(overlay)
 	var commits: Array[Dictionary] = []
@@ -35,35 +34,6 @@ func test_card_selection_stays_highlightable_in_the_next_step() -> void:
 	assert_eq(overlay.current_step_index(), 1)
 	assert_eq(overlay.get_node("Panel/Layout/Options").get_child_count(), 0)
 	overlay.queue_free()
-	await Engine.get_main_loop().process_frame
-
-
-func test_board_targets_only_accept_the_lit_areas_after_priming() -> void:
-	var targets := BOARD_TARGETS.new()
-	targets.size = Vector2(1920, 1080)
-	Engine.get_main_loop().root.add_child(targets)
-	var selected: Array[String] = []
-	targets.target_requested.connect(func(player_id: String): selected.append(player_id))
-	var seats := {&"top": "north", &"bottom": "local"}
-	targets.set_targets(seats, ["local"], [], false)
-	assert_eq(targets.target_rects().size(), 1)
-	var local_point := Vector2(965, 678)
-	targets._gui_input(_click(local_point))
-	assert_true(selected.is_empty())
-
-	targets.set_targets(seats, ["local"], [], true)
-	assert_true(targets._has_point(local_point))
-	assert_false(targets._has_point(Vector2(965, 711)), "Targeting cannot cover the hotbar")
-	assert_false(targets._has_point(Vector2(965, 306)))
-	targets._gui_input(_click(Vector2(965, 306)))
-	targets._gui_input(_click(local_point))
-	assert_eq(selected, ["local"])
-	var activate := InputEventAction.new()
-	activate.action = &"ui_accept"
-	activate.pressed = true
-	targets._gui_input(activate)
-	assert_eq(selected, ["local", "local"])
-	targets.queue_free()
 	await Engine.get_main_loop().process_frame
 
 

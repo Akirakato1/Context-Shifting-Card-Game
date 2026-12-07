@@ -11,6 +11,7 @@ const ScoringReference := preload("res://src/view/app/scoring_reference.gd")
 const FACE_SIZE := Vector2(92, 96)
 const BACK_SIZE := Vector2(42, 58)
 const TARGET_AURA := preload("res://src/view/match/primed_card_aura.tres")
+const CLOWN_NOSE_COLOR := Color("ed272c")
 
 @export var seat_position: StringName = &"empty"
 
@@ -26,6 +27,10 @@ var _target_interactive := false
 var _target_hovered := false
 var _target_glow := TARGET_AURA.duplicate() as StyleBoxFlat
 var _shadow_light := Vector2.INF
+var _clown_nose := Control.new()
+var _clown_nose_uv := Vector2.ZERO
+var _avatar_id := ""
+var _active_portrait := false
 
 @onready var _name: Label = $Info/Name
 @onready var _ready_check: Label = $Info/Name/ReadyCheck
@@ -33,6 +38,7 @@ var _shadow_light := Vector2.INF
 @onready var _ready_aura: TextureRect = $Avatar/ReadyAura
 var _view_selectable := false
 @onready var _avatar: TextureRect = $Avatar/Portrait
+@onready var score_effects: ScrollContainer = $Avatar/ScoreEffects
 @onready var _summary: VBoxContainer = $Summary
 @onready var _ready_status: Label = $Summary/ReadyStatus
 @onready var _score: Label = $Summary/ScoreSummary
@@ -42,9 +48,18 @@ var _view_selectable := false
 
 
 func _ready() -> void:
+	if seat_position == &"right":
+		score_effects.set_anchor_and_offset(SIDE_LEFT, 0.0, -200.0)
+		score_effects.set_anchor_and_offset(SIDE_RIGHT, 0.0, -8.0)
 	resized.connect(queue_redraw)
 	minimum_size_changed.connect(queue_redraw)
 	_avatar_frame.item_rect_changed.connect(queue_redraw)
+	_clown_nose.name = "ClownNose"
+	_clown_nose.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_clown_nose.hide()
+	_clown_nose.draw.connect(_draw_clown_nose)
+	_avatar.add_child(_clown_nose)
+	_avatar.resized.connect(_update_clown_nose)
 	_name.resized.connect(_position_ready_check)
 	_ready_check.add_theme_font_override("font", ThemeDB.fallback_font)
 	set_notify_transform(true)
@@ -74,7 +89,7 @@ func _draw() -> void:
 	else:
 		var frame := seat_art if seat_art != null else (get_theme_stylebox("panel") if show_placeholder_guides else null)
 		if frame != null:
-			draw_style_box(frame, _ability_target_local_rect())
+			draw_style_box(frame, _seat_frame_rect())
 	if _target_eligible:
 		var emphasized := _target_hovered or _target_selected or has_focus()
 		_target_glow.border_color = Color(TARGET_AURA.border_color, 0.82 if emphasized else 0.43)
@@ -104,6 +119,55 @@ func _draw_avatar_shadow() -> void:
 	draw_set_transform_matrix(Transform2D(width_axis, height_axis, origin))
 	draw_texture_rect(_avatar.texture, silhouette, false, Color(0.02, 0.013, 0.02, 0.32))
 	draw_set_transform_matrix(Transform2D.IDENTITY)
+
+
+func _update_clown_nose() -> void:
+	if not _clown_nose.visible or _avatar.texture == null:
+		return
+	var portrait := _portrait_content_rect()
+	var uv := _clown_nose_uv
+	if _avatar.flip_h:
+		uv.x = 1.0 - uv.x
+	var center := portrait.position + portrait.size * uv
+	var diameter := minf(portrait.size.x, portrait.size.y) * 0.12
+	_clown_nose.size = Vector2.ONE * diameter
+	_clown_nose.position = center - _clown_nose.size * 0.5
+	_clown_nose.queue_redraw()
+
+
+func _draw_clown_nose() -> void:
+	_clown_nose.draw_circle(_clown_nose.size * 0.5, _clown_nose.size.x * 0.5, CLOWN_NOSE_COLOR, true, -1.0, true)
+
+
+func _portrait_content_rect() -> Rect2:
+	var texture_size := _avatar.texture.get_size()
+	var portrait_scale := minf(_avatar.size.x / texture_size.x, _avatar.size.y / texture_size.y)
+	var portrait_size := texture_size * portrait_scale
+	return Rect2((_avatar.size - portrait_size) * 0.5, portrait_size)
+
+
+func portrait_face_rect() -> Rect2:
+	if not _active_portrait or not _avatar.is_visible_in_tree() or _avatar.texture == null:
+		return Rect2()
+	var crop := AvatarCatalog.portrait_face_crop(_avatar_id, seat_position)
+	if _avatar.flip_h:
+		crop.position.x = 1.0 - crop.end.x
+	var portrait := _portrait_content_rect()
+	var region := Rect2(portrait.position + crop.position * portrait.size, crop.size * portrait.size)
+	return _avatar.get_global_transform_with_canvas() * region
+
+
+func portrait_face_uv(point: Vector2, crop: Rect2) -> Vector2:
+	var uv := (point - crop.position) / crop.size
+	if _avatar.flip_h:
+		uv.x = 1.0 - uv.x
+	return uv
+
+
+func portrait_face_point(uv: Vector2, crop: Rect2) -> Vector2:
+	if _avatar.flip_h:
+		uv.x = 1.0 - uv.x
+	return crop.position + uv * crop.size
 
 
 func player_id() -> String:
@@ -158,6 +222,10 @@ func is_ability_target() -> bool:
 
 
 func _ability_target_local_rect() -> Rect2:
+	return _avatar_frame.get_rect().grow(4.0) if _avatar_frame.visible else Rect2()
+
+
+func _seat_frame_rect() -> Rect2:
 	var info_width := maxf(_name.get_combined_minimum_size().x, _summary.get_combined_minimum_size().x)
 	var width := (size.x if _hand.visible else info_width) + 16.0
 	return Rect2((size.x - width) / 2.0, -6, width, get_combined_minimum_size().y + 12)
@@ -207,20 +275,23 @@ func render(
 		set_ability_target(false)
 	var occupied := not player.is_empty()
 	var active := occupied and bool(player.get("active", false)) and not bool(player.get("pending", false))
+	_active_portrait = active
 	var ready := bool(player.get("ready", false))
 	var submitted := active and phase == GameTypes.Phase.HAND_PLAY and ready
 	var display_name := str(player.get("name", player.get("player_id", "OPEN SEAT")))
 	_name.text = ("YOU  ·  " + display_name) if is_local else display_name
-	_name.tooltip_text = display_name if occupied else ""
-	if submitted:
-		_name.tooltip_text += " · Hand submitted"
+	_name.accessibility_description = "Hand submitted" if submitted else ""
 	_ready_check.visible = submitted
 	_ready_aura.visible = submitted
 	_position_ready_check()
-	var avatar_id := str(player.get("avatar_id", AvatarCatalog.default_avatar_id(int(player.get("seat_index", 0)))))
-	_avatar.texture = AvatarCatalog.seat_texture(avatar_id, seat_position) if occupied else null
-	_avatar.flip_h = occupied and seat_position == &"left" and AvatarCatalog.has_side(avatar_id)
+	_avatar_id = str(player.get("avatar_id", AvatarCatalog.default_avatar_id(int(player.get("seat_index", 0)))))
+	_avatar.texture = AvatarCatalog.seat_texture(_avatar_id, seat_position) if occupied else null
+	_avatar.flip_h = occupied and seat_position == &"left" and AvatarCatalog.has_side(_avatar_id)
 	_avatar_frame.visible = occupied
+	_clown_nose.visible = occupied and bool(player.get("zetty_enabled", false))
+	if _clown_nose.visible:
+		_clown_nose_uv = AvatarCatalog.nose_position(_avatar_id, seat_position)
+		_update_clown_nose()
 	queue_redraw()
 	_ready_status.visible = (
 		active
@@ -258,7 +329,7 @@ func render(
 		_score.text = "Passed"
 	else:
 		_score.text = ("Hand score %d" if is_end else "%d provisional points") % score
-	_score.tooltip_text = _score_text(revealed) if _score.visible else ""
+	_score.accessibility_description = _score_text(revealed) if _score.visible else ""
 
 
 func _render_spectator_hand(spectator_hand: Array, backs: int) -> void:
@@ -286,7 +357,7 @@ func _add_card(card: Dictionary, face_down: bool) -> void:
 	widget.render(card, -1, face_down, {"interaction_disabled": true, "display_only": true})
 	if face_down:
 		return
-	widget.tooltip_text = "%s\n%s" % [widget.first_face_text(), widget.second_face_text()]
+	widget.accessibility_name = "%s, %s" % [widget.first_face_text(), widget.second_face_text()]
 
 
 func _request_text(request: Dictionary) -> String:
@@ -324,27 +395,16 @@ func _factor_summary(breakdown: Dictionary, factor_id: String) -> String:
 		var source_id := str(component.get("source_definition_id", ""))
 		if factor_id == "context_hand" and not source_id.is_empty():
 			component_name = _context_name(source_id)
-		terms.append("%s %s" % [component_name, _rational_text(component.get("value", {}))])
+		terms.append("%s %s" % [component_name, ScoringReference.decimal_text(component.get("value", {}))])
 	for modifier in breakdown.get("applied_modifiers", []):
 		if str(modifier.get("factor_id", "")) != factor_id: continue
 		terms.append("%s %s" % [str(modifier.get("category_id", "")).replace("_", " ").capitalize(),
-			_signed_rational_text(modifier.get("delta", {}))])
+			ScoringReference.signed_decimal_text(modifier.get("delta", {}))])
 	if terms.is_empty(): terms.append("neutral")
 	var unclamped: Dictionary = breakdown.get(factor_id + "_unclamped", {})
 	var factor: Dictionary = breakdown.get(factor_id + "_factor", {})
 	var floor_text := " floor" if int(unclamped.get("numerator", 1)) < int(unclamped.get("denominator", 1)) else ""
-	return "[%s]=%s%s" % [" + ".join(terms), _rational_text(factor), floor_text]
-
-
-func _rational_text(value: Dictionary) -> String:
-	var numerator := int(value.get("numerator", 1))
-	var denominator := int(value.get("denominator", 1))
-	return str(numerator) if denominator == 1 else "%d/%d" % [numerator, denominator]
-
-
-func _signed_rational_text(value: Dictionary) -> String:
-	var text := _rational_text(value)
-	return "+%s" % text if int(value.get("numerator", 0)) >= 0 else text
+	return "[%s]=%s%s" % [" + ".join(terms), ScoringReference.decimal_text(factor), floor_text]
 
 
 func _context_name(id: String) -> String:

@@ -2,6 +2,8 @@ class_name HostNetworkSession
 extends RefCounted
 
 signal authoritative_state_changed(events: Array)
+signal tomato_thrown(payload: Dictionary)
+signal piano_note_changed(payload: Dictionary)
 
 const GameTypes = preload("res://src/core/common/game_types.gd")
 const GameCommand = preload("res://src/core/commands/game_command.gd")
@@ -17,6 +19,7 @@ const SpectatorView := preload("res://src/core/match/spectator_view.gd")
 const MAX_QUEUED_MESSAGES := 32
 const DEFAULT_HEARTBEAT_INTERVAL_MSEC := 2000
 const DEFAULT_HEARTBEAT_TIMEOUT_MSEC := 6000
+const PIANO_PRESS_INTERVAL_MSEC := 40
 
 var _controller: Variant
 var _transport: PeerTransport
@@ -30,6 +33,8 @@ var _outbound_queues := {}
 var _next_message_id := 1
 var _next_join_command_id := 1
 var _next_reconnect_command_id := 1
+var _snapshot_catalogs: Dictionary = {}
+var _snapshot_catalog_revision := 0
 var _heartbeat_interval_msec: int
 var _heartbeat_timeout_msec: int
 var _token_provider: Callable
@@ -37,6 +42,10 @@ var _snapshot_decorator: Callable
 var _live_views := {}
 var _queued_views := {}
 var _view_revision := 0
+var _piano_notes: Dictionary[StringName, int] = {}
+var _last_piano_press: Dictionary[StringName, int] = {}
+var _pending_piano_presses: Dictionary[StringName, int] = {}
+var _queued_piano_notes: Dictionary[String, Dictionary] = {}
 
 
 func _init(
@@ -91,6 +100,11 @@ func register_peer(peer_id: String, player_id: StringName, role: int) -> Error:
 	if not _recipient_sequences.has(player_id):
 		_recipient_sequences[player_id] = 0
 	_outbound_queues[peer_id] = []
+	if not _piano_notes.is_empty():
+		var notes := {}
+		for source_id: StringName in _piano_notes:
+			notes[source_id] = _piano_note_bytes(source_id, _piano_notes[source_id], true)
+		_queued_piano_notes[peer_id] = notes
 	return OK
 
 
@@ -166,9 +180,15 @@ func admit_peer(peer_id: String, player_id: StringName, requested_role: String) 
 
 
 func unregister_peer(peer_id: String) -> void:
+	var registration: Dictionary = _peers.get(peer_id, {})
 	_peers.erase(peer_id)
 	_outbound_queues.erase(peer_id)
 	_queued_views.erase(peer_id)
+	_queued_piano_notes.erase(peer_id)
+	if not registration.is_empty():
+		_pending_piano_presses.erase(registration.player_id)
+		_release_piano_note(registration.player_id)
+		_last_piano_press.erase(registration.player_id)
 
 
 func publish_events(events: Array) -> void:
@@ -196,10 +216,100 @@ func publish_events(events: Array) -> void:
 
 
 func publish_state_change(events: Array = []) -> void:
+	for player_id: StringName in _pending_piano_presses.keys():
+		if not _controller.can_use_match_widget(player_id):
+			_pending_piano_presses.erase(player_id)
+	for player_id: StringName in _piano_notes.keys():
+		if not _controller.can_use_match_widget(player_id):
+			_release_piano_note(player_id)
 	var published_events := events + _sync_pending_activations()
 	publish_events(published_events)
 	_broadcast_snapshots()
 	authoritative_state_changed.emit(published_events)
+
+
+func throw_tomato(player_id: StringName, payload: Dictionary) -> void:
+	var event: Dictionary = _controller.prepare_tomato_throw(player_id, payload)
+	if event.is_empty():
+		return
+	# Older clients treat the empty spectator view update as a no-op.
+	var bytes := GameProtocol.encode(_envelope("view_update", {"views": {}, "tomato_thrown": event}))
+	if bytes.is_empty() or bytes.size() > GameProtocol.MAX_TOMATO_BYTES:
+		return
+	# Cosmetic traffic can be dropped while the game channel catches up.
+	for peer_id: String in _peers.keys():
+		if _outbound_queues.get(peer_id, []).is_empty():
+			_transport.send(peer_id, bytes)
+	tomato_thrown.emit(event)
+
+
+func set_piano_note(player_id: StringName, payload: Dictionary) -> void:
+	if not GameProtocol.valid_piano_note(payload):
+		return
+	var note: int = payload.note
+	var held: int = _piano_notes.get(player_id, -1)
+	if not payload.pressed:
+		if _pending_piano_presses.get(player_id, -1) == note:
+			_pending_piano_presses.erase(player_id)
+		if held == note:
+			_release_piano_note(player_id)
+		return
+	if not _controller.can_use_match_widget(player_id) or held == note:
+		return
+	_release_piano_note(player_id)
+	# Retain the latest held key even when the sweep moves faster than the room can broadcast.
+	_pending_piano_presses[player_id] = note
+	_try_broadcast_piano_press(player_id, _now_msec())
+
+
+func _try_broadcast_piano_press(player_id: StringName, now_msec: int) -> void:
+	if now_msec - int(_last_piano_press.get(player_id, -PIANO_PRESS_INTERVAL_MSEC)) < PIANO_PRESS_INTERVAL_MSEC:
+		return
+	var note := _pending_piano_presses[player_id]
+	_pending_piano_presses.erase(player_id)
+	_last_piano_press[player_id] = now_msec
+	_piano_notes[player_id] = note
+	_broadcast_piano_note(player_id, note, true)
+
+
+func _release_piano_note(player_id: StringName) -> void:
+	if not _piano_notes.has(player_id):
+		return
+	var note := _piano_notes[player_id]
+	_piano_notes.erase(player_id)
+	_broadcast_piano_note(player_id, note, false)
+
+
+func _piano_note_bytes(player_id: StringName, note: int, pressed: bool) -> PackedByteArray:
+	return GameProtocol.encode(_envelope("view_update", {
+		"views": {}, "piano_note_changed": {"player_id": str(player_id), "note": note, "pressed": pressed},
+	}))
+
+
+func _broadcast_piano_note(player_id: StringName, note: int, pressed: bool) -> void:
+	var bytes := _piano_note_bytes(player_id, note, pressed)
+	if bytes.is_empty() or bytes.size() > GameProtocol.MAX_PIANO_BYTES:
+		return
+	for peer_id: String in _peers:
+		var notes: Dictionary = _queued_piano_notes.get(peer_id, {})
+		if not notes.is_empty() or not _outbound_queues[peer_id].is_empty() or _transport.send(peer_id, bytes) == ERR_BUSY:
+			# Keep the latest held state when the ordered channel is backed up.
+			notes[player_id] = bytes
+			_queued_piano_notes[peer_id] = notes
+	piano_note_changed.emit({"player_id": str(player_id), "note": note, "pressed": pressed})
+
+
+func _flush_piano_notes() -> void:
+	for peer_id: String in _queued_piano_notes.keys():
+		if not _outbound_queues[peer_id].is_empty():
+			continue
+		var notes := _queued_piano_notes[peer_id]
+		for player_id: StringName in notes.keys():
+			if _transport.send(peer_id, notes[player_id]) == ERR_BUSY:
+				break
+			notes.erase(player_id)
+		if notes.is_empty():
+			_queued_piano_notes.erase(peer_id)
 
 
 func send_snapshot(peer_id: String) -> Error:
@@ -223,11 +333,31 @@ func send_snapshot(peer_id: String) -> Error:
 		)
 		if decorated is Dictionary:
 			snapshot = decorated
+	_omit_acknowledged_catalogs(snapshot, registration)
 	_serialize_replenishment_events(snapshot.get("public_history", []))
 	return _send_envelope(peer_id, _envelope("snapshot", {
 		"sequence": int(_recipient_sequences.get(player_id, 0)),
 		"state": snapshot,
 	}))
+
+
+func _omit_acknowledged_catalogs(snapshot: Dictionary, registration: Dictionary) -> void:
+	if not snapshot.has("ability_catalog"):
+		return
+	var settings: Dictionary = snapshot["lobby_settings"]
+	var catalogs := {
+		"abilities": snapshot["ability_catalog"],
+		"normal_hands": settings["normal_definitions"],
+		"context_hands": settings["context_definitions"],
+	}
+	if catalogs != _snapshot_catalogs:
+		_snapshot_catalogs = catalogs
+		_snapshot_catalog_revision += 1
+	snapshot["catalog_revision"] = _snapshot_catalog_revision
+	if registration.get("catalog_revision_ack", 0) == _snapshot_catalog_revision:
+		snapshot.erase("ability_catalog")
+		settings.erase("normal_definitions")
+		settings.erase("context_definitions")
 
 
 func update_player_view(player_id: StringName, payload: Dictionary) -> void:
@@ -309,6 +439,12 @@ func poll() -> void:
 	var controller_events: Array = _controller.tick(now_msec)
 	if not controller_events.is_empty():
 		publish_state_change(controller_events)
+	for player_id: StringName in _pending_piano_presses.keys():
+		if _controller.can_use_match_widget(player_id):
+			_try_broadcast_piano_press(player_id, now_msec)
+		else:
+			_pending_piano_presses.erase(player_id)
+	_flush_piano_notes()
 	_flush_view_updates()
 
 
@@ -321,6 +457,10 @@ func close() -> void:
 	_outbound_queues.clear()
 	_live_views.clear()
 	_queued_views.clear()
+	_piano_notes.clear()
+	_last_piano_press.clear()
+	_pending_piano_presses.clear()
+	_queued_piano_notes.clear()
 
 
 func _on_message_received(peer_id: String, bytes: PackedByteArray) -> void:
@@ -358,11 +498,30 @@ func _on_message_received(peer_id: String, bytes: PackedByteArray) -> void:
 		}))
 		return
 	if envelope["kind"] == "view_update":
-		if (
-			registration["role"] == GameTypes.RecipientRole.ACTIVE_PLAYER
-			and envelope["sender_id"] == str(player_id) and bytes.size() <= 8192
-		):
-			update_player_view(player_id, envelope["payload"])
+		if envelope["sender_id"] != str(player_id):
+			return
+		var view_update: Dictionary = envelope["payload"]
+		if view_update.has("catalog_revision_ack"):
+			var revision: Variant = view_update["catalog_revision_ack"]
+			if view_update.size() == 1 and revision is int and revision > 0 and revision == _snapshot_catalog_revision:
+				registration["catalog_revision_ack"] = revision
+			return
+		if registration["role"] != GameTypes.RecipientRole.ACTIVE_PLAYER:
+			return
+		if view_update.has("tomato_throw") or view_update.has("tomato_thrown"):
+			if (
+				view_update.size() == 1 and view_update.get("tomato_throw") is Dictionary
+				and bytes.size() <= GameProtocol.MAX_TOMATO_BYTES
+			):
+				throw_tomato(player_id, view_update["tomato_throw"])
+		elif view_update.has("piano_note") or view_update.has("piano_note_changed"):
+			if (
+				view_update.size() == 1 and view_update.get("piano_note") is Dictionary
+				and bytes.size() <= GameProtocol.MAX_PIANO_BYTES
+			):
+				set_piano_note(player_id, view_update["piano_note"])
+		elif bytes.size() <= 8192:
+			update_player_view(player_id, view_update)
 		return
 	if envelope["kind"] != "command":
 		_disconnect(peer_id, "protocol_violation")
@@ -544,17 +703,15 @@ func _on_peer_disconnected(peer_id: String, reason: String) -> void:
 	var role: int = registration["role"]
 	unregister_peer(peer_id)
 	var events: Array = _controller.remove_transient_participant(player_id)
-	if not events.is_empty():
+	var player: PlayerState = _controller.state.players.get(player_id)
+	if not events.is_empty() or player == null or not player.active:
 		_player_response_cache.erase(player_id)
 		_recipient_sequences.erase(player_id)
-		publish_state_change(events)
+		_live_views.erase(str(player_id))
+		if not events.is_empty():
+			publish_state_change(events)
 		return
-	if role != GameTypes.RecipientRole.ACTIVE_PLAYER:
-		return
-	if not _controller.state.players.has(player_id):
-		return
-	var player = _controller.state.players[player_id]
-	if not player.connected:
+	if role != GameTypes.RecipientRole.ACTIVE_PLAYER or not player.connected:
 		return
 	_controller.notify_player_disconnected(player_id, _now_msec())
 	publish_state_change([DomainEvent.new(

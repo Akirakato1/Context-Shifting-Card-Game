@@ -164,7 +164,7 @@ static func _validate_joker_choices(
 			return _choice_error(&"joker_choice_for_normal_half")
 		var context_value: Variant = choice["context"]
 		var suit_value: Variant = choice["suit"]
-		var rank_value: Variant = choice.get("rank", card.half_at(half_index).joker_rank)
+		var rank_value: Variant = choice.get("rank", card.half_at(half_index).effective_rank())
 		var error := HalfCardState.joker_choice_error(context_value, suit_value, rank_value)
 		if not error.is_empty():
 			return _choice_error(error)

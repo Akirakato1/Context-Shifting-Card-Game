@@ -17,7 +17,26 @@ const SUIT_CROPS := [
 ]
 const CONTEXT_NAMES := ["Rise", "Flourish", "Fall"]
 const SUIT_NAMES := ["Mountain", "Cloud", "Sea"]
-static var _mentions := RegEx.create_from_string("\\b(Rise|Flourish|Fall|Mountain|Cloud|Sea)\\b")
+const ICON_TERMS := "\\b(?:Rise|Flourish|Fall|Mountain|Cloud|Sea)\\b"
+const RULE_TERMS := (
+	"(?i:\\b(?:Base Score|Round-Win Race|Score Race|Undo Submit|Submit Hand|"
+	+ "final hand scores?|round wins?|match[- ]points?(?: target)?|win three rounds|"
+	+ "Field multiplier|(?:Card Hand|Hand Shape|Context Hand) multiplier|Card Hand|Hand Shapes?|Context Hands?|"
+	+ "context[- ]clock(?: direction)?|suit clock|cycle direction|active contexts?|"
+	+ "(?:non.Joker|double.sided) (?:halves|half|Jokers?)|top half|bottom half|both halves|"
+	+ "full cards?|scoring (?:face|half)|ability cards?|target (?:opponent|player)|"
+	+ "including ties|most halves|up to|at random|randomly|random|cannot|rest of this round|"
+	+ "Main(?: Phase)?|Hand Play|Confirm Keep|ready(?: up)?|"
+	+ "left-click|right-click|card(?= [1-6]\\b)|click|press|open|drag|hover|prime|deselect|reorder|sort|"
+	+ "activate|add|advance|assign|change|choose|confirm|discard|draw|flip|lock|mirror|move|"
+	+ "randomize|replace|reroll|reverse|shift|stage|submit|swap|"
+	+ "buff/nerf|sabotage|manipulation|Jokers?|ranks?|suits?|contexts?)\\b)"
+)
+const RULE_NUMBER := "[+−-]?\\d+(?:\\.\\d+)?%?"
+const RULE_EMPHASIS := Color("ffdf68")
+const RULE_NUMBER_COLOR := Color("a1ef9c")
+static var _mentions := RegEx.create_from_string(ICON_TERMS)
+static var _rule_tokens := RegEx.create_from_string("%s|%s|(?<number>%s)" % [ICON_TERMS, RULE_TERMS, RULE_NUMBER])
 static var _suit_icons: Dictionary[int, Texture2D] = {}
 static var _context_icons: Dictionary[int, Texture2D] = {}
 
@@ -65,18 +84,28 @@ static func label(font: Font, font_size: int, ink: Color, wrap := true) -> RichT
 	return message
 
 
-static func write(label: RichTextLabel, words: String, alignment := HORIZONTAL_ALIGNMENT_LEFT) -> void:
+static func write(
+	label: RichTextLabel, words: String, alignment := HORIZONTAL_ALIGNMENT_LEFT, emphasize_rules := false
+) -> void:
 	label.clear()
+	label.accessibility_name = words
+	if emphasize_rules:
+		label.add_theme_color_override("default_color", Color.WHITE)
 	label.push_paragraph(alignment)
 	var height := label.get_theme_font_size("normal_font_size")
 	var offset := 0
-	for mention in _mentions.search_all(words):
+	var matcher := _rule_tokens if emphasize_rules else _mentions
+	for mention in matcher.search_all(words):
 		var name := mention.get_string()
-		var icon := context(CONTEXT_NAMES.find(name)) if name in CONTEXT_NAMES else suit(SUIT_NAMES.find(name))
 		label.add_text(words.substr(offset, mention.get_start() - offset))
-		var width := roundi(height * icon.get_width() / icon.get_height())
-		label.add_image(icon, width, height)
+		var icon := context(CONTEXT_NAMES.find(name)) if name in CONTEXT_NAMES else suit(SUIT_NAMES.find(name))
+		if icon != null:
+			var width := roundi(height * icon.get_width() / icon.get_height())
+			label.add_image(icon, width, height)
+		else:
+			label.push_color(RULE_NUMBER_COLOR if not mention.get_string("number").is_empty() else RULE_EMPHASIS)
+			label.add_text(name)
+			label.pop()
 		offset = mention.get_end()
 	label.add_text(words.substr(offset))
 	label.pop()
-	label.tooltip_text = words if offset > 0 else ""

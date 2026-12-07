@@ -121,6 +121,10 @@ func close_peer(peer_id: String) -> void:
 	_drop_peer(peer_id, "closed")
 
 
+func close_room() -> Error:
+	return _signaling.close_room() if _signaling != null else ERR_UNCONFIGURED
+
+
 func disconnect_peer(peer_id: String, reason: String) -> void:
 	_drop_peer(peer_id, reason)
 

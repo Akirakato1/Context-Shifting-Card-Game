@@ -40,7 +40,8 @@ offset_top = 181.0
 offset_right = 118.0
 offset_bottom = 357.0
 mouse_default_cursor_shape = 2
-tooltip_text = "Zetty · Click for a Practice hint or drag to move"
+accessibility_name = "Zetty"
+accessibility_description = "Click for a Practice hint or drag to move"
 script = ExtResource("1_script")
 
 [node name="Shadow" type="TextureRect" parent="."]

@@ -28,6 +28,22 @@ func test_candidates_choose_distinct_evenly_spaced_scores() -> void:
 		[21, 19, 17, 14, 12, 10, 8, 5, 3, 1])
 
 
+func test_equal_score_candidates_prefer_the_submission_with_more_cards() -> void:
+	var state := _state()
+	state.config = MatchConfig.new([P1, P2], [], GameTypes.VictoryMode.SCORE_RACE, 1000,
+		GameTypes.InformationVisibility.PUBLIC, {}, 100, 30000, 30000, [],
+		[NormalHandDefinition.new(&"high_card", 1, 1, &"high_card", Rational.new(1))], [], true)
+	var player: PlayerState = state.players[P1]
+	player.hand.assign([_card(&"one", RISE, 1, FALL, 1), _card(&"two", RISE, 2, FALL, 1),
+		_card(&"three", RISE, 3, FALL, 1)])
+	player.ability_hand.clear()
+	var candidates: Array = _capture(state).call(&"solve_candidates")
+	var tied_score := candidates.filter(func(candidate: Dictionary): return candidate.score == 3)
+	assert_eq(tied_score.size(), 1)
+	if not tied_score.is_empty():
+		assert_eq(tied_score[0].submission.map(func(selection): return selection.card_id), [&"one", &"two"])
+
+
 func test_all_ten_ranked_scores_have_replayable_moves() -> void:
 	var state := MatchState.create(_state().config, 107)
 	state.phase = GameTypes.Phase.HAND_PLAY
@@ -214,7 +230,9 @@ func _assert_plan_replay(state: MatchState, plan: Dictionary) -> void:
 		assert_true(controller.submit(GameCommand.new(StringName("stage-%d" % index), P1,
 			CommandKinds.STAGE_MANIPULATION, {"copy_id": play.copy_id}), 10).accepted)
 		assert_true(controller.submit(GameCommand.new(StringName("commit-%d" % index), P1,
-			CommandKinds.COMMIT_MANIPULATION, {"choices": play.choices}), 10).accepted)
+			CommandKinds.COMMIT_MANIPULATION, {
+				"choices": play.choices, "joker_choices": play.get("joker_choices", []),
+			}), 10).accepted)
 	assert_true(controller.submit(GameCommand.new(&"submit", P1, CommandKinds.STAGE_HAND,
 		{"cards": plan.submission}), 10).accepted)
 	assert_true(controller.submit(GameCommand.new(&"lock-one", P1, CommandKinds.LOCK_HAND), 10).accepted)
@@ -224,6 +242,37 @@ func _assert_plan_replay(state: MatchState, plan: Dictionary) -> void:
 			CommandKinds.PLAY_PUBLIC_ABILITY, plan.main_2[index]), 10).accepted)
 	var player: PlayerState = state.players[P1]
 	assert_eq(player.provisional_score.final_score if player.provisional_score != null else -1, plan.score)
+
+
+func test_solver_and_hint_replay_a_joker_suit_transfer() -> void:
+	var state := _state()
+	state.active_context = RISE
+	var player: PlayerState = state.players[P1]
+	var off_suit := _card(&"off-suit", FALL, 2, RISE, 10)
+	off_suit.first.apply_overrides(FALL, 2, CLOUD)
+	var donor := _card(&"donor", FALL, 1, FALL, 2)
+	donor.first.apply_overrides(FALL, 1, CLOUD)
+	donor.second.make_joker()
+	donor.second.set_joker_choice(FALL, CLOUD, 1)
+	player.hand.assign([
+		off_suit, donor, _card(&"a", RISE, 9, FALL, 1), _card(&"b", RISE, 7, FALL, 1),
+		_card(&"c", RISE, 4, FALL, 2),
+	])
+	player.ability_hand.clear()
+	var baseline := _solve(state)
+	player.ability_hand.assign([_ability(&"suit_exchange")])
+
+	var plan: Dictionary = _capture(state).call(&"solve_best_candidate")
+	assert_true(plan.score > baseline.score)
+	assert_eq(plan.hand_play.size(), 1)
+	assert_eq(plan.faces.size(), plan.submission.size())
+	if plan.hand_play.size() == 1:
+		assert_eq(plan.hand_play[0].get("joker_choices", []).size(), 1)
+		if not plan.hand_play[0].get("joker_choices", []).is_empty():
+			var prep: Dictionary = plan.hand_play[0].joker_choices[0]
+			assert_eq(prep.card_id, donor.card_id)
+			assert_eq(prep.suit, MOUNTAIN)
+	_assert_plan_replay(state, plan)
 
 
 func test_joker_contexts_and_suits_use_both_halves_and_active_fields() -> void:
@@ -300,6 +349,7 @@ func test_reduced_joker_choices_match_exhaustive_scoring() -> void:
 	player.ability_hand.clear()
 	state.ability_deck.play_field(_ability(&"mountain_favor"), P1)
 	state.ability_deck.play_field(_ability(&"rise_ascendancy"), P1)
+	state.ability_deck.play_field(_ability(&"even_rank_favor"), P1)
 	var normal := state.config.normal_definitions
 	var context := state.config.context_definitions
 	var fields := state.ability_deck.active_fields()

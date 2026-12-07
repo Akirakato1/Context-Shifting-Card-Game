@@ -21,6 +21,11 @@ func half_at(index: int) -> HalfCardState:
 	return first if index == 0 else second
 
 
+func initialize_joker_contexts(context: int) -> void:
+	first.initialize_joker_context(context)
+	second.initialize_joker_context(context)
+
+
 func face_snapshot() -> Dictionary:
 	return {"first": _face(first), "second": _face(second)}
 

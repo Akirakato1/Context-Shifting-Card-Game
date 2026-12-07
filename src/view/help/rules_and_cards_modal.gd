@@ -26,8 +26,16 @@ const HAND_TYPES := {
 	"two_context": "Two Contexts",
 	"three_context": "Three Contexts",
 }
+const RISE := ScoringReference.RISE_BIT
+const FLOURISH := ScoringReference.FLOURISH_BIT
+const FALL := ScoringReference.FALL_BIT
+const CONTEXT_VARIANTS := {
+	"single_context": [RISE, FLOURISH, FALL],
+	"two_context": [RISE | FLOURISH, RISE | FALL, FLOURISH | FALL],
+	"three_context": [RISE | FLOURISH | FALL],
+}
 
-enum HandSort { PRIORITY, MULTIPLIER_HIGH, MULTIPLIER_LOW }
+enum HandSort { MULTIPLIER_HIGH, MULTIPLIER_LOW }
 
 var _ability_catalog: Dictionary = {}
 var _scoring_catalog: Dictionary = {}
@@ -52,11 +60,11 @@ func _ready() -> void:
 	_build_how_to_play()
 	_build_scoring_page(
 		"normal", "Hand Shapes",
-		"Rank patterns use the chosen scoring half of each submitted card. The highest-priority rank pattern wins. When the ruleset includes a Flush, its multiplier adds to that pattern if all submitted scoring halves share a suit."
+		"Rank patterns use the scoring halves of your submitted cards. One rank pattern scores. If your scoring halves also form a flush, its multiplier adds to the rank pattern's multiplier."
 	)
 	_build_scoring_page(
 		"context", "Context Hands",
-		"Count the effective context on both halves of every submitted full card. Thresholds are minimums. If multiple patterns qualify, only the highest-priority one applies."
+		"Count both halves of every submitted card. The counts below are minimums for each named context. Four Renaissance, for example, takes four Rise and four Flourish halves. One context pattern scores."
 	)
 	_build_ability_tabs()
 
@@ -73,12 +81,12 @@ func render(model: Dictionary) -> void:
 		_refresh_catalogs()
 
 
-func open() -> void:
+func open(initial_tab := 0) -> void:
 	if visible:
 		return
 	_previous_focus = get_viewport().gui_get_focus_owner()
 	_refresh_catalogs()
-	_tabs.current_tab = 0
+	_tabs.current_tab = initial_tab
 	_ability_tabs.current_tab = 0
 	show()
 	for page in _rules_pages + _ability_pages:
@@ -120,7 +128,6 @@ func _move_modal_focus(direction: int) -> void:
 		if _tabs.current_tab in [1, 2]:
 			var page: Dictionary = _hand_pages["normal" if _tabs.current_tab == 1 else "context"]
 			stops.append(page.sort)
-			stops.append(page.group)
 		stops.append(_rules_pages[_tabs.current_tab])
 	var current := stops.find(get_viewport().gui_get_focus_owner())
 	stops[posmod(current + direction, stops.size())].grab_focus()
@@ -128,7 +135,7 @@ func _move_modal_focus(direction: int) -> void:
 
 func _build_how_to_play() -> void:
 	var content := _new_page(_tabs, "How to Play")
-	_label(
+	_rules_paragraph(
 		content,
 		"Submit up to six full cards. Use the round’s active context to score now and save useful cards for later rounds.",
 		24, BLUE
@@ -146,20 +153,20 @@ func _build_how_to_play() -> void:
 		"Review the revealed hands and provisional scores. Play any final Buff/Nerf abilities and ready.")
 	_add_phase(steps, "End",
 		"Round scores are finalized. If someone wins the match, go straight to Results. Otherwise, anyone holding more than two abilities selects two to keep in their ability tray. Everyone can choose at the same time.")
-	_label(
+	_rules_paragraph(
 		content,
-		"Open Abilities and right-click a playable card to begin. Use a card’s eye to read its description, or use the eye beside Abilities to show all descriptions. Drag cards to reorder them.",
+		"Open Abilities and right-click a playable card to begin. For Buff/Nerf, left-click the same card to target yourself or click an opponent’s portrait. Sabotage targets an opponent’s portrait. Use a card’s eye to read its description, or use the eye beside Abilities to show all descriptions. Drag cards to reorder them.",
 		20, INK
 	)
 	_label(content, "Scoring", 27, GOLD)
-	_label(
+	_rules_paragraph(
 		content,
-		"Base Score adds the ranks of your selected scoring halves. Multiply that base by the Hand Shape, Context Hand, and Field factors, then round up. Choose a Joker half’s context, suit, and optional rank directly on the card. A bottom Joker can use any context. To flip or stage a Joker on top, choose an active context, including one added by Resonance. Its rank can form hand shapes and contributes zero to Base Score.",
+		"Base Score adds the ranks of your selected scoring halves. Multiply that base by the Hand Shape, Context Hand, and Field factors, then round up. Choose a Joker half’s context, suit, and optional rank directly on the card. Jokers start with Fall, Mountain, and rank 1. Abilities use their current face values. A bottom Joker can use any context. To flip or stage a Joker on top, choose an active context, including one added by Resonance. Its rank can form hand shapes and contributes zero to Base Score.",
 		20, INK
 	)
-	_label(
+	_rules_paragraph(
 		content,
-		"In Score Race, the round winner earns the highest hand score minus the lowest. A pass counts as zero, and a tie for highest awards no points. In Round-Win Race, each outright win counts once.",
+		"In Score Race, the round winner earns the highest hand score minus the lowest after all effects are applied. A pass counts as zero, and a tie for highest awards no points. In Round-Win Race, each outright win counts once.",
 		20, MUTED
 	)
 
@@ -171,8 +178,15 @@ func _add_phase(parent: Control, title: String, description: String) -> void:
 	panel.add_child(row)
 	var heading := _label(row, title, 23, GOLD)
 	heading.custom_minimum_size.x = 130
-	var detail := _label(row, description, 20, INK)
+	var detail := _rules_paragraph(row, description, 20, INK)
 	detail.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+
+
+func _rules_paragraph(parent: Control, words: String, font_size: int, ink: Color) -> RichTextLabel:
+	var detail := GameIcons.label(ThemeDB.fallback_font, font_size, ink)
+	parent.add_child(detail)
+	GameIcons.write(detail, words, HORIZONTAL_ALIGNMENT_LEFT, true)
+	return detail
 
 
 func _build_scoring_page(key: String, title: String, intro: String) -> void:
@@ -183,7 +197,10 @@ func _build_scoring_page(key: String, title: String, intro: String) -> void:
 	var header := VBoxContainer.new()
 	header.add_theme_constant_override("separation", 9)
 	toolbar.add_child(header)
-	_label(header, intro, 20, BLUE)
+	if key == "context":
+		_rules_paragraph(header, intro, 20, BLUE)
+	else:
+		_label(header, intro, 20, BLUE)
 	var filters := HFlowContainer.new()
 	filters.add_theme_constant_override("h_separation", 16)
 	filters.add_theme_constant_override("v_separation", 6)
@@ -193,22 +210,15 @@ func _build_scoring_page(key: String, title: String, intro: String) -> void:
 	sort_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	var sort := OptionButton.new()
 	sort.name = "HandSort"
-	sort.add_item("Priority", HandSort.PRIORITY)
 	sort.add_item("Highest multiplier", HandSort.MULTIPLIER_HIGH)
 	sort.add_item("Lowest multiplier", HandSort.MULTIPLIER_LOW)
+	sort.select(0)
 	sort.custom_minimum_size.y = 38
 	sort.add_theme_font_override("font", ThemeDB.fallback_font)
 	sort.add_theme_font_size_override("font_size", 18)
 	sort.get_popup().add_theme_font_override("font", ThemeDB.fallback_font)
 	sort.get_popup().add_theme_font_size_override("font_size", 18)
 	filters.add_child(sort)
-	var group := CheckButton.new()
-	group.name = "GroupHandTypes"
-	group.text = "Group by hand type"
-	group.custom_minimum_size.y = 38
-	group.add_theme_font_override("font", ThemeDB.fallback_font)
-	group.add_theme_font_size_override("font_size", 18)
-	filters.add_child(group)
 	var scroll := ScrollContainer.new()
 	scroll.name = "ScoringScroll"
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -221,14 +231,12 @@ func _build_scoring_page(key: String, title: String, intro: String) -> void:
 	var pattern := _label(column_labels, "Pattern and requirements", 18, MUTED)
 	pattern.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_centered_label(column_labels, "Multiplier", 18, MUTED, 102)
-	_centered_label(column_labels, "Priority", 18, MUTED, 82)
 	var rows := VBoxContainer.new()
 	rows.name = "HandRows"
 	rows.add_theme_constant_override("separation", 7)
 	content.add_child(rows)
-	_hand_pages[key] = {"rows": rows, "sort": sort, "group": group, "entries": []}
+	_hand_pages[key] = {"rows": rows, "sort": sort, "entries": []}
 	sort.item_selected.connect(func(_index: int): _fill_scoring_rows(key))
-	group.toggled.connect(func(_pressed: bool): _fill_scoring_rows(key))
 
 
 func _build_ability_tabs() -> void:
@@ -369,54 +377,122 @@ func _fill_scoring_rows(key: String) -> void:
 		_label(rows, "No patterns are configured.", 21, MUTED)
 		return
 	entries.sort_custom(_hand_comes_first.bind(page.sort.get_selected_id()))
-	var group_by_type: bool = page.group.button_pressed
+	if key == "context":
+		entries = _compact_context_tiers(entries)
 	var sections := {}
 	for entry: Dictionary in entries:
 		var type := str(entry.get("broad_category_id", ""))
-		var section: String = HAND_TYPES.get(type, "Other") if group_by_type else ""
+		var section: String = HAND_TYPES.get(type, "Other")
 		if not sections.has(section):
 			sections[section] = []
 		sections[section].append(entry)
 	for section: String in sections:
-		if not section.is_empty():
-			var heading := _label(rows, section, 22, BLUE)
-			heading.name = "HandTypeHeading"
+		var heading := _label(rows, section, 22, BLUE)
+		heading.name = "HandTypeHeading_%s" % section.to_snake_case()
+		if key == "context":
+			_add_context_names(rows, sections[section])
 		_add_hand_rows(rows, sections[section], key == "normal")
 
 
+func _compact_context_tiers(entries: Array) -> Array:
+	var buckets := {}
+	for entry: Dictionary in entries:
+		var type := str(entry.get("broad_category_id", ""))
+		var pattern := _context_tier(entry, CONTEXT_VARIANTS.get(type, []))
+		if pattern == Vector2i.ZERO:
+			buckets[buckets.size()] = {"entries": [entry], "variants": {}}
+			continue
+		var multiplier: Dictionary = entry.get("multiplier", {})
+		var key := [type, pattern.y, int(multiplier.get("numerator", 1)), int(multiplier.get("denominator", 1))]
+		if not buckets.has(key):
+			buckets[key] = {"entries": [], "variants": {}}
+		buckets[key].entries.append(entry)
+		buckets[key].variants[pattern.x] = true
+	var compact := []
+	for key in buckets:
+		var bucket: Dictionary = buckets[key]
+		var variants: Array = bucket.entries
+		if key is Array and variants.size() == CONTEXT_VARIANTS[key[0]].size() and bucket.variants.size() == variants.size():
+			compact.append(variants[0].merged({"shared_context_count": key[1]}))
+		else:
+			compact.append_array(variants)
+	return compact
+
+
+func _context_tier(entry: Dictionary, allowed_variants: Array) -> Vector2i:
+	var minimums: Dictionary = entry.get("minimums", {})
+	var mask := 0
+	var threshold := 0
+	for context in GameIcons.CONTEXT_NAMES.size():
+		var count := int(minimums.get(str(context), minimums.get(context, 0)))
+		if count <= 0:
+			continue
+		if threshold > 0 and threshold != count:
+			return Vector2i.ZERO
+		mask |= 1 << context
+		threshold = count
+	if mask not in allowed_variants or threshold >= ScoringReference.TIER_NAMES.size():
+		return Vector2i.ZERO
+	var name := "%s %s" % [ScoringReference.TIER_NAMES[threshold], ScoringReference.CONTEXT_PATTERN_NAMES[mask]]
+	return Vector2i(mask, threshold) if _display_name(entry) == name else Vector2i.ZERO
+
+
+func _add_context_names(rows: VBoxContainer, entries: Array) -> void:
+	for type: String in CONTEXT_VARIANTS:
+		if not entries.any(func(entry: Dictionary):
+			return entry.has("shared_context_count") and entry.broad_category_id == type
+		):
+			continue
+		var legend := HFlowContainer.new()
+		legend.add_theme_constant_override("h_separation", 20)
+		legend.add_theme_constant_override("v_separation", 4)
+		rows.add_child(legend)
+		for mask: int in CONTEXT_VARIANTS[type]:
+			var contexts := PackedStringArray()
+			for index in GameIcons.CONTEXT_NAMES.size():
+				if (mask & (1 << index)) != 0:
+					contexts.append(GameIcons.CONTEXT_NAMES[index])
+			var name := GameIcons.label(ThemeDB.fallback_font, 18, INK, false)
+			legend.add_child(name)
+			GameIcons.write(name, "%s · %s" % [ScoringReference.CONTEXT_PATTERN_NAMES[mask], " + ".join(contexts)])
+
+
 func _hand_comes_first(left: Dictionary, right: Dictionary, order: int) -> bool:
-	if order != HandSort.PRIORITY:
-		var lhs: Dictionary = left.get("multiplier", {})
-		var rhs: Dictionary = right.get("multiplier", {})
-		var left_value := int(lhs.get("numerator", 1)) * maxi(1, int(rhs.get("denominator", 1)))
-		var right_value := int(rhs.get("numerator", 1)) * maxi(1, int(lhs.get("denominator", 1)))
-		if left_value != right_value:
-			return left_value > right_value if order == HandSort.MULTIPLIER_HIGH else left_value < right_value
-	var left_priority := int(left.get("priority", 0))
-	var right_priority := int(right.get("priority", 0))
-	if left_priority != right_priority:
-		return left_priority > right_priority
+	var lhs: Dictionary = left.get("multiplier", {})
+	var rhs: Dictionary = right.get("multiplier", {})
+	var left_value := int(lhs.get("numerator", 1)) * maxi(1, int(rhs.get("denominator", 1)))
+	var right_value := int(rhs.get("numerator", 1)) * maxi(1, int(lhs.get("denominator", 1)))
+	if left_value != right_value:
+		return left_value > right_value if order == HandSort.MULTIPLIER_HIGH else left_value < right_value
+	var name_order := _display_name(left).nocasecmp_to(_display_name(right))
+	if name_order != 0:
+		return name_order < 0
 	return str(left.get("id", "")) < str(right.get("id", ""))
 
 
 func _add_hand_rows(rows: VBoxContainer, entries: Array, show_example: bool) -> void:
 	for entry: Dictionary in entries:
-		var panel := _panel(rows, Color("304556"), 9)
+		var shared := entry.has("shared_context_count")
+		var panel := _panel(rows, Color("304556"), 6 if shared else 9)
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation", 18)
 		panel.add_child(row)
-		var detail := VBoxContainer.new()
-		detail.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		detail.add_theme_constant_override("separation", 3)
-		row.add_child(detail)
-		_label(detail, _display_name(entry), 22, INK)
-		_scoring_text(detail, str(entry.get("rules_text", "")), MUTED)
-		if show_example:
-			var example := _shape_example(entry)
-			if not example.is_empty():
-				_scoring_text(detail, "Example  %s" % example, BLUE)
-		_centered_label(row, _multiplier(entry.get("multiplier", {})), 22, GOLD, 102)
-		_centered_label(row, str(entry.get("priority", "")), 20, MUTED, 82)
+		if shared:
+			var summary := "%d halves each" % entry.shared_context_count
+			_label(row, summary, 20, INK).size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		else:
+			var detail := VBoxContainer.new()
+			detail.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			detail.add_theme_constant_override("separation", 3)
+			row.add_child(detail)
+			_label(detail, _display_name(entry), 22, INK)
+			_scoring_text(detail, str(entry.get("rules_text", "")), MUTED)
+			if show_example:
+				var example := _shape_example(entry)
+				if not example.is_empty():
+					_scoring_text(detail, "Example  %s" % example, BLUE)
+		var multiplier := ScoringReference.decimal_text(entry.get("multiplier", {}))
+		_centered_label(row, "×" + multiplier, 22, GOLD, 102)
 
 
 func _scoring_text(parent: Control, words: String, ink: Color) -> void:
@@ -448,17 +524,6 @@ func _shape_example(entry: Dictionary) -> String:
 			for index in range(size_needed):
 				faces.append("%d Mountain" % (index + 2))
 	return " · ".join(faces)
-
-
-func _multiplier(value: Dictionary) -> String:
-	var numerator := int(value.get("numerator", 1))
-	var denominator := maxi(1, int(value.get("denominator", 1)))
-	var remainder := absi(numerator) % denominator
-	if remainder == 0:
-		return "×%d" % (float(numerator) / denominator)
-	if (remainder * 100) % denominator == 0:
-		return "×%s" % str(float(numerator) / denominator)
-	return "×%d/%d" % [numerator, denominator]
 
 
 func _fill_ability_grids(catalog: Dictionary) -> void:

@@ -71,7 +71,7 @@ func _update_labels() -> void:
 	_name_label.add_theme_color_override("font_color", accent_color.lightened(0.42))
 	_context_icon.texture = GameIcons.context(GameIcons.CONTEXT_NAMES.find(pile_name))
 	_context_icon.visible = _context_icon.texture != null
-	_context_icon.tooltip_text = pile_name
+	_context_icon.accessibility_name = pile_name
 	_name_label.visible = not _context_icon.visible
 	_count_label.text = "Hidden" if _draw_count < 0 else "%d left" % _draw_count
 

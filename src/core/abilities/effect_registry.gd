@@ -125,7 +125,7 @@ class ForceRedrawHandler extends RefCounted:
 		request[second_context] = int(request.get(second_context, 0)) + 1
 		var completion := CardFactory.complete_request(request, 2, state.rng)
 		var replacement: Array[FullCardState] = CardFactory.draw_replenishment(
-			state.piles, completion.request, state.rng, state.allocate_card_id
+			state.piles, completion.request, state.rng, state.allocate_card_id, state.active_context
 		)
 		target.hand.append_array(replacement)
 		var common_payload := {
@@ -171,7 +171,8 @@ class SabotageCardsHandler extends RefCounted:
 			context.ability.definition,
 			target,
 			context.state.rng,
-			context.state.context_direction
+			context.state.context_direction,
+			context.state.active_context
 		)
 		var common := {
 			"ability_id": str(context.ability.definition.id),

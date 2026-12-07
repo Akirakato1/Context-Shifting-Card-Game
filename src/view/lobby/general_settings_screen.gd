@@ -21,8 +21,12 @@ var _binding_buttons: Dictionary[StringName, Button] = {}
 func _ready() -> void:
 	if preferences == null:
 		preferences = GameplayPreferences.new()
-	DisplayPreferences.populate_modes(_modes)
-	_modes.item_selected.connect(_on_display_mode_selected)
+	if OS.has_feature("web"):
+		$Content/Display.text = "Browser display"
+		_modes.hide()
+	else:
+		DisplayPreferences.populate_modes(_modes)
+		_modes.item_selected.connect(_on_display_mode_selected)
 	_copy_display_diagnostics.pressed.connect(_on_copy_display_diagnostics)
 	get_window().size_changed.connect(_refresh_display_status)
 	_refresh_display_status()
@@ -32,6 +36,7 @@ func _ready() -> void:
 	_draw_speed.select(_draw_speed.get_item_index(preferences.draw_speed))
 	_draw_speed.item_selected.connect(func(index: int): preferences.set_draw_speed(_draw_speed.get_item_id(index)))
 	_bind_volume($Content/SoundEffects, GameplayPreferences.SOUND_EFFECTS)
+	_bind_volume($Content/WidgetSounds, GameplayPreferences.WIDGETS)
 	_bind_volume($Content/Ambient, GameplayPreferences.AMBIENT)
 	_bind_volume($Content/Music, GameplayPreferences.MUSIC)
 	_build_hotkeys()
@@ -40,10 +45,14 @@ func _ready() -> void:
 			MatchButtonArt.skin(button, MatchButtonArt.ACTION)
 	var back: Button = $Content/BackButton
 	back.pressed.connect(func(): back_requested.emit())
-	var focus_order: Array[Control] = [
-		_modes, _copy_display_diagnostics, _draw_speed,
-		$Content/SoundEffects/Slider, $Content/Ambient/Slider, $Content/Music/Slider,
-	]
+	var focus_order: Array[Control] = []
+	if _modes.visible:
+		focus_order.append(_modes)
+	focus_order.append_array([
+		_copy_display_diagnostics, _draw_speed,
+		$Content/SoundEffects/Slider, $Content/WidgetSounds/Slider,
+		$Content/Ambient/Slider, $Content/Music/Slider,
+	])
 	for binding: Button in _binding_buttons.values():
 		focus_order.append(binding)
 	focus_order.append_array([_hotkeys.get_node("Heading/Reset"), back])
@@ -82,10 +91,14 @@ func _on_copy_display_diagnostics() -> void:
 		_copy_display_diagnostics.text = "Display diagnostics copied"
 	else:
 		_copy_display_diagnostics.text = "See display-diagnostics.log"
-	_copy_display_diagnostics.tooltip_text = ProjectSettings.globalize_path(DisplayDiagnostics.PATH)
+	_copy_display_diagnostics.accessibility_description = ProjectSettings.globalize_path(DisplayDiagnostics.PATH)
 
 
 func _refresh_display_status() -> void:
+	if OS.has_feature("web"):
+		var canvas_size := get_window().size
+		_display_status.text = "Game canvas · %d × %d px" % [canvas_size.x, canvas_size.y]
+		return
 	_display_status.text = DisplayPreferences.describe_window(
 		_modes.get_selected_id(), get_window().size
 	)
@@ -114,7 +127,7 @@ func _build_hotkeys() -> void:
 		var binding := Button.new()
 		binding.name = "Binding"
 		binding.custom_minimum_size = Vector2(182, 32)
-		binding.tooltip_text = "Click to change. Escape cancels."
+		binding.accessibility_description = "Change the %s shortcut. Escape cancels." % label.text
 		binding.pressed.connect(_begin_binding.bind(action))
 		_binding_buttons[action] = binding
 		_hotkeys.add_child(row)

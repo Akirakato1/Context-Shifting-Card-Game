@@ -1,6 +1,19 @@
 extends "res://tests/test_case.gd"
 
 const CARD_WIDGET_PATH := "res://src/view/match/card_widget.tscn"
+const GameIcons = preload("res://src/view/common/game_icons.gd")
+
+
+func test_rule_text_separates_numbers_and_keywords_from_white_copy() -> void:
+	var example := "Select 1 or 2 full cards."
+	var label := GameIcons.label(ThemeDB.fallback_font, 20, Color.BLACK)
+	GameIcons.write(label, example, HORIZONTAL_ALIGNMENT_LEFT, true)
+	assert_eq(label.get_parsed_text(), example)
+	assert_eq(label.get_theme_color("default_color"), Color.WHITE)
+	var tokens := GameIcons._rule_tokens.search_all(example)
+	assert_eq(tokens.map(func(token: RegExMatch): return token.get_string()), ["1", "2", "full cards"])
+	assert_eq(tokens.map(func(token: RegExMatch): return token.get_string("number")), ["1", "2", ""])
+	label.free()
 
 
 func test_placeholder_theme_uses_mountain_king_as_default_font() -> void:
@@ -70,7 +83,7 @@ func test_joker_rank_uses_zero_art_and_assigned_suit() -> void:
 	widget.render({"card_id": "joker", "first": _joker(), "second": _half(1, 7, 2)}, 1, false, {
 		"select_in_place": true,
 		"staged": true,
-		"joker_choices": [{"half_index": 0, "context": 1, "suit": 2}],
+		"joker_choices": [{"half_index": 0, "context": 1, "suit": 2, "rank": 0}],
 	})
 	await Engine.get_main_loop().process_frame
 	var digits = widget.get_node("Face/FirstRankArt").get_children()
@@ -88,15 +101,69 @@ func test_joker_rank_uses_zero_art_and_assigned_suit() -> void:
 	assert_true(top.material is ShaderMaterial)
 	assert_eq(bottom.material, null)
 	widget.render({"card_id": "joker", "first": _joker(), "second": _half(1, 7, 2)}, 0)
-	assert_eq((top.texture as AtlasTexture).atlas.resource_path.get_file(), "card_joker_white.png")
-	assert_eq(top.material, null)
+	assert_eq((top.texture as AtlasTexture).atlas.resource_path.get_file(), "card_joker_blue.png")
+	assert_true(top.material is ShaderMaterial)
+	assert_true(widget.has_node("Face/FirstRankArt/Digit1"))
+	assert_eq(_suit_asset(joker_suit), "card_suit_mountain.png")
+	widget.render({"card_id": "joker", "first": {"kind": GameTypes.HalfKind.JOKER}, "second": _half(1, 7, 2)})
+	assert_eq((top.texture as AtlasTexture).atlas.resource_path.get_file(), "card_joker_red.png")
 	widget.render({"selected_half_index": 1, "halves": [
 		{"context": 2, "rank": 0, "suit": 1, "joker": true},
 		{"context": 1, "rank": 7, "suit": 2, "joker": false},
-	]})
+	]}, 0, false, {"joker_editable": true})
 	assert_eq((bottom.texture as AtlasTexture).atlas.resource_path.get_file(), "card_joker_red.png")
 	assert_true(bottom.material is ShaderMaterial)
 	assert_eq(top.material, null)
+	assert_true(widget.joker_choice_button(0, &"context", GameTypes.Context.FALL).button_pressed)
+	await _unmount(widget)
+
+
+func test_joker_art_and_context_button_show_the_same_default_or_explicit_choice() -> void:
+	var widget: CardWidget = await _mount_card()
+	var card := {"card_id": "joker", "first": _joker(), "second": _half(0, 7, 2)}
+	var state := {"active_contexts": [GameTypes.Context.FLOURISH, GameTypes.Context.RISE], "joker_editable": true}
+	var top := widget.get_node("Artwork/TopHalf") as TextureRect
+	card.first["joker_context"] = GameTypes.Context.FALL
+	widget.render(card, GameTypes.Context.RISE, false, state)
+	assert_eq((top.texture as AtlasTexture).atlas.resource_path.get_file(), "card_joker_blue.png")
+	assert_true(widget.joker_choice_button(0, &"context", GameTypes.Context.RISE).button_pressed)
+
+	card.first.erase("joker_context")
+	card.first["effective_context"] = GameTypes.Context.FLOURISH
+	widget.render(card, GameTypes.Context.RISE, false, state)
+	assert_eq((top.texture as AtlasTexture).atlas.resource_path.get_file(), "card_joker_green.png")
+	assert_true(widget.joker_choice_button(0, &"context", GameTypes.Context.FLOURISH).button_pressed)
+
+	card.first.erase("effective_context")
+	state.active_contexts = [GameTypes.Context.FALL, GameTypes.Context.RISE]
+	widget.render(card, GameTypes.Context.RISE, false, state)
+	assert_eq((top.texture as AtlasTexture).atlas.resource_path.get_file(), "card_joker_blue.png")
+	assert_true(widget.joker_choice_button(0, &"context", GameTypes.Context.RISE).button_pressed)
+
+	state.active_contexts = [GameTypes.Context.RISE]
+	card.first["joker_context"] = GameTypes.Context.FALL
+	card.first["joker_suit"] = GameTypes.Suit.SEA
+	widget.render(card, GameTypes.Context.RISE, false, state)
+	assert_eq((top.texture as AtlasTexture).atlas.resource_path.get_file(), "card_joker_red.png")
+	var rise := widget.joker_choice_button(0, &"context", GameTypes.Context.RISE)
+	var flourish := widget.joker_choice_button(0, &"context", GameTypes.Context.FLOURISH)
+	var fall := widget.joker_choice_button(0, &"context", GameTypes.Context.FALL)
+	assert_true(fall.button_pressed and fall.disabled)
+	assert_true(fall.self_modulate.a > flourish.self_modulate.a)
+	assert_true(not rise.disabled and not rise.button_pressed)
+	assert_eq(rise.self_modulate.a, 1.0)
+
+	state["orientation_flipped"] = true
+	widget.render(card, GameTypes.Context.RISE, false, state)
+	var bottom := widget.get_node("Artwork/BottomHalf") as TextureRect
+	assert_eq((bottom.texture as AtlasTexture).atlas.resource_path.get_file(), "card_joker_red.png")
+	assert_true(fall.button_pressed and not fall.disabled)
+
+	state.erase("orientation_flipped")
+	state["joker_choices"] = [{"half_index": 0, "context": GameTypes.Context.FLOURISH, "suit": GameTypes.Suit.MOUNTAIN}]
+	widget.render(card, GameTypes.Context.RISE, false, state)
+	assert_eq((top.texture as AtlasTexture).atlas.resource_path.get_file(), "card_joker_green.png")
+	assert_true(flourish.button_pressed and flourish.disabled)
 	await _unmount(widget)
 
 

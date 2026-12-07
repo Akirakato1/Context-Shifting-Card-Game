@@ -243,9 +243,7 @@ func _try_opening_manipulation(controller: MatchController, player: PlayerState,
 	if player.abilities_disabled or not player.pending_manipulation.is_empty():
 		return
 	var targets := player.hand.filter(func(card: FullCardState) -> bool:
-		return card.card_id not in player.submission_locked_card_ids and (
-			not card.first.is_joker() or not card.second.is_joker()
-		)
+		return card.card_id not in player.submission_locked_card_ids
 	)
 	var playable: Array[Dictionary] = []
 	for ability in player.ability_hand:
@@ -310,7 +308,8 @@ func _play_hand(controller: MatchController, player: PlayerState, difficulty: in
 
 func _submit_hand_plan(controller: MatchController, player: PlayerState, plan: Dictionary, now: int) -> void:
 	var id := player.player_id
-	if not plan.is_empty() and _commit_hand_plan(controller, id, plan, now):
+	# The scoring search can return a pass even when zero-point Jokers are playable.
+	if not plan.is_empty() and not plan.submission.is_empty() and _commit_hand_plan(controller, id, plan, now):
 		_main_two_plays[id] = plan.main_2
 		return
 	var fallback := _fallback_submission(controller.state, player)
@@ -322,7 +321,10 @@ func _commit_hand_plan(controller: MatchController, id: StringName, plan: Dictio
 	for play: Dictionary in plan.hand_play:
 		if not _submit(controller, id, CommandKinds.STAGE_MANIPULATION, {"copy_id": play.copy_id}, now):
 			return false
-		if not _submit(controller, id, CommandKinds.COMMIT_MANIPULATION, {"choices": play.choices}, now):
+		var payload := {"choices": play.choices}
+		if play.has("joker_choices"):
+			payload["joker_choices"] = play.joker_choices
+		if not _submit(controller, id, CommandKinds.COMMIT_MANIPULATION, payload, now):
 			_submit(controller, id, CommandKinds.CANCEL_MANIPULATION, {}, now)
 			return false
 	return _submit(controller, id, CommandKinds.STAGE_HAND, {"cards": plan.submission}, now) and (
@@ -348,8 +350,15 @@ func _fallback_submission(state: MatchState, player: PlayerState) -> Array:
 			continue
 		var joker_choices := []
 		for index in 2:
-			if card.half_at(index).is_joker():
-				joker_choices.append({"half_index": index, "context": state.active_context, "suit": 0, "rank": 0})
+			var half := card.half_at(index)
+			if half.is_joker():
+				var context := half.effective_context()
+				if index == best and context not in contexts:
+					context = state.active_context
+				joker_choices.append({
+					"half_index": index, "context": context,
+					"suit": half.effective_suit(), "rank": half.effective_rank(),
+				})
 		cards.append({"card_id": card.card_id, "half_index": best, "joker_choices": joker_choices})
 		if cards.size() == SubmissionEvaluator.MAX_SUBMITTED_CARDS:
 			break
@@ -359,7 +368,7 @@ func _fallback_submission(state: MatchState, player: PlayerState) -> Array:
 func _submit(controller: MatchController, id: StringName, kind: StringName, payload: Dictionary, now: int) -> bool:
 	_command_number += 1
 	var command := GameCommand.new(StringName("bot-move-%d" % _command_number), id, kind, payload)
-	var result := controller.submit(command, now)
+	var result := controller.submit(command, now, true)
 	if result.accepted:
 		_changed = true
 		_events.append_array(result.events)

@@ -32,9 +32,9 @@ anchor_top = 0.5
 anchor_right = 0.5
 anchor_bottom = 0.5
 offset_left = -380.0
-offset_top = -375.0
+offset_top = -399.0
 offset_right = 380.0
-offset_bottom = 375.0
+offset_bottom = 399.0
 mouse_filter = 2
 theme_override_styles/panel = ExtResource("3_panel")
 
@@ -46,9 +46,9 @@ anchor_top = 0.5
 anchor_right = 0.5
 anchor_bottom = 0.5
 offset_left = -310.0
-offset_top = -352.0
+offset_top = -376.0
 offset_right = 310.0
-offset_bottom = 352.0
+offset_bottom = 376.0
 grow_horizontal = 2
 grow_vertical = 2
 theme_override_constants/separation = 11
@@ -72,7 +72,8 @@ layout_mode = 2
 mouse_default_cursor_shape = 2
 theme_type_variation = &"SettingsDropdown"
 theme_override_font_sizes/font_size = 24
-tooltip_text = "Window sizes are limited to the display exposed by your system or compatibility layer."
+accessibility_name = "Display mode"
+accessibility_description = "Window sizes are limited to the display exposed by your system or compatibility layer."
 
 [node name="DisplayStatus" type="Label" parent="Content"]
 layout_mode = 2
@@ -84,7 +85,7 @@ custom_minimum_size = Vector2(0, 32)
 layout_mode = 2
 size_flags_horizontal = 0
 text = "Copy display diagnostics"
-tooltip_text = "Copy the launch report and the current display measurements."
+accessibility_description = "Copy the launch report and the current display measurements."
 
 [node name="DrawAnimation" type="Label" parent="Content"]
 layout_mode = 2
@@ -97,14 +98,15 @@ layout_mode = 2
 mouse_default_cursor_shape = 2
 theme_type_variation = &"SettingsDropdown"
 theme_override_font_sizes/font_size = 24
-tooltip_text = "Controls card and ability draws. Skip reveals cards immediately."
+accessibility_name = "Card draw animation"
+accessibility_description = "Skip reveals drawn cards immediately."
 
 [node name="SoundEffects" type="HBoxContainer" parent="Content"]
 layout_mode = 2
 theme_override_constants/separation = 14
 
 [node name="Label" type="Label" parent="Content/SoundEffects"]
-custom_minimum_size = Vector2(184, 0)
+custom_minimum_size = Vector2(220, 0)
 layout_mode = 2
 theme_override_font_sizes/font_size = 22
 text = "Sound effects"
@@ -114,9 +116,34 @@ custom_minimum_size = Vector2(0, 34)
 layout_mode = 2
 size_flags_horizontal = 3
 value = 100.0
-tooltip_text = "Sound effects volume"
+accessibility_name = "Sound effects volume"
 
 [node name="Value" type="Label" parent="Content/SoundEffects"]
+custom_minimum_size = Vector2(60, 0)
+layout_mode = 2
+theme_override_font_sizes/font_size = 21
+text = "100%"
+horizontal_alignment = 2
+
+[node name="WidgetSounds" type="HBoxContainer" parent="Content"]
+layout_mode = 2
+theme_override_constants/separation = 14
+
+[node name="Label" type="Label" parent="Content/WidgetSounds"]
+custom_minimum_size = Vector2(220, 0)
+layout_mode = 2
+theme_override_font_sizes/font_size = 22
+text = "Widget sound volume"
+
+[node name="Slider" type="HSlider" parent="Content/WidgetSounds"]
+custom_minimum_size = Vector2(0, 34)
+layout_mode = 2
+size_flags_horizontal = 3
+value = 100.0
+accessibility_name = "Widget sound volume"
+accessibility_description = "Piano and tomato sounds"
+
+[node name="Value" type="Label" parent="Content/WidgetSounds"]
 custom_minimum_size = Vector2(60, 0)
 layout_mode = 2
 theme_override_font_sizes/font_size = 21
@@ -128,7 +155,7 @@ layout_mode = 2
 theme_override_constants/separation = 14
 
 [node name="Label" type="Label" parent="Content/Ambient"]
-custom_minimum_size = Vector2(184, 0)
+custom_minimum_size = Vector2(220, 0)
 layout_mode = 2
 theme_override_font_sizes/font_size = 22
 text = "Ambient sound"
@@ -138,7 +165,7 @@ custom_minimum_size = Vector2(0, 34)
 layout_mode = 2
 size_flags_horizontal = 3
 value = 100.0
-tooltip_text = "Ambient sound volume"
+accessibility_name = "Ambient sound volume"
 
 [node name="Value" type="Label" parent="Content/Ambient"]
 custom_minimum_size = Vector2(60, 0)
@@ -152,7 +179,7 @@ layout_mode = 2
 theme_override_constants/separation = 14
 
 [node name="Label" type="Label" parent="Content/Music"]
-custom_minimum_size = Vector2(184, 0)
+custom_minimum_size = Vector2(220, 0)
 layout_mode = 2
 theme_override_font_sizes/font_size = 22
 text = "Music"
@@ -162,7 +189,7 @@ custom_minimum_size = Vector2(0, 34)
 layout_mode = 2
 size_flags_horizontal = 3
 value = 100.0
-tooltip_text = "Music volume"
+accessibility_name = "Music volume"
 
 [node name="Value" type="Label" parent="Content/Music"]
 custom_minimum_size = Vector2(60, 0)

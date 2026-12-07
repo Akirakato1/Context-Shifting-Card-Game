@@ -14,6 +14,7 @@ signal join_approved(peer_id: String, role: String)
 signal signal_received(type: String, peer_id: String, payload: Dictionary)
 signal failed(reason: String)
 
+const NetworkDiagnostics := preload("res://src/network/network_diagnostics.gd")
 const VERSION := 1
 const SIGNAL_TYPES: Array[String] = ["offer", "answer", "ice_candidate"]
 const VALID_ROLES: Array[String] = ["active", "spectator"]
@@ -46,7 +47,8 @@ var reconnect_player_id := ""
 
 var _socket_factory: Callable
 var _now: Callable
-var _timeout_msec: int
+var _room_reply_timeout_msec: int
+var _websocket_timeout_msec: int
 var _socket: Variant
 var _url := ""
 var _mode := ""
@@ -58,11 +60,13 @@ var _reconnecting := false
 func _init(
 	socket_factory: Callable = Callable(),
 	now: Callable = Callable(),
-	timeout_msec: int = 10_000
+	room_reply_timeout_msec: int = 10_000,
+	websocket_timeout_msec: int = 15_000
 ) -> void:
 	_socket_factory = socket_factory
 	_now = now
-	_timeout_msec = maxi(1, timeout_msec)
+	_room_reply_timeout_msec = maxi(1, room_reply_timeout_msec)
+	_websocket_timeout_msec = maxi(1, websocket_timeout_msec)
 
 
 func begin_host(url: String) -> Error:
@@ -129,6 +133,17 @@ func approve_join(nonce: String) -> Error:
 	})
 
 
+func close_room() -> Error:
+	if _mode != "host" or state != State.READY or room_code.is_empty() or host_token.is_empty():
+		return ERR_UNCONFIGURED
+	return _send({
+		"v": VERSION,
+		"type": "close_room",
+		"code": room_code,
+		"host_token": host_token,
+	})
+
+
 func send_signal(remote_peer_id: String, type: String, payload: Dictionary) -> Error:
 	if state != State.READY or not SIGNAL_TYPES.has(type):
 		return ERR_UNCONFIGURED
@@ -155,13 +170,15 @@ func poll() -> void:
 		return
 	_socket.poll()
 	var socket_state: int = _socket.get_ready_state()
+	var local_role := "host" if _mode == "host" else "client"
 	if socket_state == SOCKET_OPEN and not _initial_message_sent:
+		NetworkDiagnostics.log_event(local_role, "signaling_websocket_open")
 		if _send_initial_message() != OK:
 			_fail("signaling_send_failed")
 			return
 		_initial_message_sent = true
 		state = State.WAITING
-		_deadline_msec = _now_msec() + _timeout_msec
+		_deadline_msec = _now_msec() + _room_reply_timeout_msec
 
 	while socket_state == SOCKET_OPEN and _socket.get_available_packet_count() > 0:
 		_handle_packet(_socket.get_packet())
@@ -172,6 +189,8 @@ func poll() -> void:
 		_fail("signaling_closed")
 		return
 	if (state == State.CONNECTING or state == State.WAITING) and _now_msec() > _deadline_msec:
+		var event := "signaling_websocket_timeout" if state == State.CONNECTING else "signaling_reply_timeout"
+		NetworkDiagnostics.log_event(local_role, event)
 		_fail("signaling_timeout")
 
 
@@ -194,7 +213,7 @@ func _open_socket() -> Error:
 		return connect_error
 	state = State.CONNECTING
 	_initial_message_sent = false
-	_deadline_msec = _now_msec() + _timeout_msec
+	_deadline_msec = _now_msec() + _websocket_timeout_msec
 	return OK
 
 
@@ -256,7 +275,8 @@ func _handle_packet(bytes: PackedByteArray) -> void:
 			join_nonce = parsed["join_nonce"]
 			peer_id = parsed["peer_id"]
 			state = State.WAITING
-			_deadline_msec = _now_msec() + _timeout_msec
+			_deadline_msec = _now_msec() + _room_reply_timeout_msec
+			NetworkDiagnostics.log_event("client", "signaling_join_pending")
 		"join_approved":
 			if not _has_strings(parsed, ["role", "join_nonce", "peer_id"]):
 				_fail("malformed_signaling_message")
@@ -397,7 +417,11 @@ func _fail(reason: String) -> void:
 		return
 	state = State.FAILED
 	if _socket != null and _socket.get_ready_state() < SOCKET_CLOSING:
-		_socket.close(1008, reason)
+		# Browsers accept 1000 or application close codes from 3000 to 4999.
+		if reason == "host_closed":
+			_socket.close(1000, "room_closed")
+		else:
+			_socket.close(4000, "signaling_failed")
 	failed.emit(reason)
 
 

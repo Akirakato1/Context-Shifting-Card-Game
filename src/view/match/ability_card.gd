@@ -87,9 +87,10 @@ func render(entry: Dictionary, ability_id: String, show_copies: bool, playable :
 	mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if inventory_layout or playable else Control.CURSOR_ARROW
 	_title.text = str(entry.get("display_name", entry.get("label", ability_id.capitalize())))
 	_rules_text = str(entry.get("rules_text", ""))
-	GameIcons.write(_rules, _rules_text)
+	GameIcons.write(_rules, _rules_text, HORIZONTAL_ALIGNMENT_LEFT, true)
 	_timing.text = _timing_text(timing, entry) if valid_timing else "Unconfigured"
-	tooltip_text = "%s\n%s\n%s" % [_title.text, _timing.text, _rules_text]
+	accessibility_name = _title.text
+	accessibility_description = "%s\n%s" % [_timing.text, _rules_text]
 	_count.visible = show_copies
 	var copies := int(entry.get("copies", 0))
 	_count.text = "%d %s" % [copies, "copy" if copies == 1 else "copies"]
@@ -134,7 +135,7 @@ func set_inventory_playable_highlight(highlighted: bool) -> void:
 	_aura.queue_redraw()
 
 
-func set_tray_details(expanded: bool) -> void:
+func set_tray_details(expanded: bool, instruction := "") -> void:
 	_details_expanded = expanded
 	custom_minimum_size.y = 0.0
 	_timing.visible = expanded
@@ -156,10 +157,10 @@ func set_tray_details(expanded: bool) -> void:
 	_timing.add_theme_font_size_override("font_size", 14)
 	if _rules.get_theme_font_size("normal_font_size") != 16:
 		_rules.add_theme_font_size_override("normal_font_size", 16)
-		GameIcons.write(_rules, _rules_text)
-	tooltip_text = "%s\n%s" % [_title.text, _timing.text]
-	if expanded:
-		tooltip_text += "\n" + _rules_text
+		GameIcons.write(_rules, _rules_text, HORIZONTAL_ALIGNMENT_LEFT, true)
+	accessibility_description = "%s\n%s" % [_timing.text, _rules_text]
+	if not instruction.is_empty():
+		accessibility_description += "\n" + instruction
 
 
 func _update_category_symbol_layout() -> void:
