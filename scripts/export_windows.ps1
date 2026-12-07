@@ -6,8 +6,11 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $projectRoot = [System.IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot))
-$windowsDirectory = [System.IO.Path]::GetFullPath((Join-Path $projectRoot 'build\windows'))
-$zipPath = [System.IO.Path]::GetFullPath((Join-Path $projectRoot 'build\zeitklus-windows-x64.zip'))
+$buildRelativeDirectory = 'build\2.0'
+$windowsRelativeDirectory = Join-Path $buildRelativeDirectory 'windows'
+$zipRelativePath = Join-Path $buildRelativeDirectory 'zeitklus-2.0-windows-x64.zip'
+$windowsDirectory = [System.IO.Path]::GetFullPath((Join-Path $projectRoot $windowsRelativeDirectory))
+$zipPath = [System.IO.Path]::GetFullPath((Join-Path $projectRoot $zipRelativePath))
 $markerPath = Join-Path ([System.IO.Path]::GetTempPath()) ('shift-startup-smoke-' + [guid]::NewGuid().ToString('N') + '.txt')
 $releaseDll = Join-Path $projectRoot 'addons\webrtc_native\lib\libwebrtc_native.windows.template_release.x86_64.dll'
 $requiredGodotTemplateVersion = '4.7.2.stable'
@@ -24,8 +27,8 @@ function Assert-ProjectChildPath([string]$Path, [string]$ExpectedRelativePath) {
     }
 }
 
-Assert-ProjectChildPath $windowsDirectory 'build\windows'
-Assert-ProjectChildPath $zipPath 'build\zeitklus-windows-x64.zip'
+Assert-ProjectChildPath $windowsDirectory $windowsRelativeDirectory
+Assert-ProjectChildPath $zipPath $zipRelativePath
 
 if ([string]::IsNullOrWhiteSpace($GodotBin)) {
     $godotCommand = Get-Command godot -ErrorAction SilentlyContinue
@@ -74,7 +77,7 @@ if ($templateHash -ne $requiredWindowsTemplateSha256) {
 }
 
 if ($ValidateOnly) {
-    Write-Output "validation_ok godot=$versionOutput template=$releaseTemplate webrtc=$releaseDll"
+    Write-Output "validation_ok godot=$versionOutput template=$releaseTemplate webrtc=$releaseDll folder=$windowsDirectory zip=$zipPath"
     exit 0
 }
 
@@ -202,11 +205,11 @@ $exportLock = [System.IO.FileStream]::new(
 )
 $stagingName = '.windows-export-' + [guid]::NewGuid().ToString('N')
 $stagingDirectory = Join-Path $buildDirectory $stagingName
-Assert-ProjectChildPath $stagingDirectory (Join-Path 'build' $stagingName)
+Assert-ProjectChildPath $stagingDirectory (Join-Path $buildRelativeDirectory $stagingName)
 $published = $false
 try {
     $exportDirectory = Join-Path $stagingDirectory 'files'
-    $stagedZip = Join-Path $stagingDirectory 'zeitklus-windows-x64.zip'
+    $stagedZip = Join-Path $stagingDirectory ([System.IO.Path]::GetFileName($zipPath))
     New-Item -ItemType Directory -Path $exportDirectory -Force | Out-Null
     New-Item -ItemType File -Path (Join-Path $stagingDirectory '.gdignore') | Out-Null
     New-WindowsExport $exportDirectory $stagedZip

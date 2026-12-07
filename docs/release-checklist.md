@@ -1,12 +1,22 @@
-# Windows x64 / itch.io release checklist
+# Zeitklus 2.0 release checklist
 
-## Build
+## Release tracks
+
+- Develop 2.0 on `codex/release-2.0` during Game Off 2026 voting. Keep the jam submission and its existing exports frozen.
+- Put all 2.0 playtest and release artifacts under `build/2.0/`.
+  - Windows ZIP: `build/2.0/zeitklus-2.0-windows-x64.zip`
+  - Loose Windows build: `build/2.0/windows/`
+  - macOS ZIP: `build/2.0/zeitklus-2.0-macos.zip`
+  - Web ZIP: `build/2.0/zeitklus-2.0-web.zip`, with `index.html` at the ZIP root
+- Merge 2.0 into `main` and update the public itch.io files after [Game Off voting ends](https://itch.io/jam/game-off-2026) on January 2, 2027 at 6:37 a.m. JST.
+
+## Windows build
 
 - Install the exact Godot 4.7.2 stable Windows x64 export template.
 - Prefer `scripts/install_windows_export_template.ps1`; it verifies the pinned official template SHA-256 before installing it.
 - Set `SHIFT_GODOT_BIN` to the Godot 4.7.2 console executable when Godot is not on `PATH`.
 - Run `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/export_windows.ps1`.
-- Confirm the script reports `export_ok` and creates `build/zeitklus-windows-x64.zip`.
+- Confirm the script reports `export_ok` and updates both the 2.0 Windows ZIP and loose build.
 - Extract the ZIP into a new folder on a clean Windows x64 machine and launch `Zeitklus.exe`.
 - Expect an unsigned-app warning until a signing certificate is added. Allow the Windows Firewall prompt for the host on private networks; do not require public-network access for local testing.
 
@@ -28,8 +38,7 @@
 
 ## itch.io upload
 
-- Create or update an itch.io project of kind **Downloadable** for Windows.
-- Upload `build/zeitklus-windows-x64.zip`, mark it for Windows, and describe it as the Windows x64 build.
+- Upload the three 2.0 ZIPs to the existing Zeitklus project. Mark the Windows and macOS downloads for their platforms and select the Web ZIP for browser play.
 - For manual uploads, keep the ZIP structure flat so `Zeitklus.exe`, `Zeitklus.pck`, and the exported WebRTC DLL are together as produced.
-- For Butler, run `butler push build/zeitklus-windows-x64.zip <account>/<game>:windows-x64` after installing and authenticating Butler.
+- For Butler, run `butler push build/2.0/zeitklus-2.0-windows-x64.zip <account>/<game>:windows-x64` after installing and authenticating Butler.
 - Download the uploaded build through the itch.io app or browser and repeat the clean-machine launch plus a two-machine direct-connect check.
