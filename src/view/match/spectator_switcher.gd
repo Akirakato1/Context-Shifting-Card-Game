@@ -4,6 +4,7 @@ signal player_selected(player_id: String)
 
 const AvatarCatalog := preload("res://src/view/common/avatar_catalog.gd")
 const MatchButtonArt := preload("res://src/view/match/match_button_art.gd")
+const MenuFeedback := preload("res://src/view/common/menu_button_feedback.gd")
 
 var _title := Label.new()
 var _buttons := HBoxContainer.new()
@@ -46,7 +47,7 @@ func _ready() -> void:
 	hide()
 
 
-func render(players: Array, watching_id: String, ability: String, targeting: bool) -> void:
+func render(players: Array, watching_id: String, ability: String, targeting: bool, show_intro := true) -> void:
 	visible = not watching_id.is_empty()
 	if not visible:
 		return
@@ -71,7 +72,7 @@ func render(players: Array, watching_id: String, ability: String, targeting: boo
 			button.add_theme_constant_override("icon_max_width", 23)
 			button.add_theme_font_override("font", ThemeDB.fallback_font)
 			button.add_theme_font_size_override("font_size", 14)
-			MatchButtonArt.skin(button, MatchButtonArt.MENU)
+			MenuFeedback.skin(button, MatchButtonArt.PILL)
 			button.pressed.connect(player_selected.emit.bind(row[0]))
 			_buttons.add_child(button)
 	for index in _roster.size():
@@ -81,7 +82,7 @@ func render(players: Array, watching_id: String, ability: String, targeting: boo
 			_title.text = "Watching %s" % _roster[index][1]
 	if not ability.is_empty():
 		_title.text += "  ·  %s %s" % ["Playing" if targeting else "Primed", ability]
-	if not _introduced:
+	if show_intro and not _introduced:
 		_introduced = true
 		_notice.show()
 		get_tree().create_timer(7.0).timeout.connect(_notice.hide)

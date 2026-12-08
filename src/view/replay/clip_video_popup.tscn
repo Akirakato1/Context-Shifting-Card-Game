@@ -1,0 +1,149 @@
+[gd_scene load_steps=4 format=3]
+
+[ext_resource type="Script" path="res://src/view/replay/clip_video_popup.gd" id="1_script"]
+[ext_resource type="StyleBox" path="res://themes/shift_panel.tres" id="2_panel"]
+[ext_resource type="FontFile" path="res://assets/fonts/dejavu_sans/DejaVuSans.ttf" id="3_font"]
+
+[node name="ClipVideoPopup" type="Control"]
+visible = false
+layout_mode = 0
+mouse_filter = 0
+script = ExtResource("1_script")
+
+[node name="Dim" type="ColorRect" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+color = Color(0.017, 0.024, 0.036, 0.82)
+
+[node name="Card" type="PanelContainer" parent="."]
+layout_mode = 1
+anchor_left = 0.13
+anchor_top = 0.09
+anchor_right = 0.87
+anchor_bottom = 0.91
+theme_override_styles/panel = ExtResource("2_panel")
+
+[node name="Margin" type="MarginContainer" parent="Card"]
+layout_mode = 2
+theme_override_constants/margin_left = 20
+theme_override_constants/margin_top = 16
+theme_override_constants/margin_right = 20
+theme_override_constants/margin_bottom = 16
+
+[node name="Layout" type="VBoxContainer" parent="Card/Margin"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="Header" type="HBoxContainer" parent="Card/Margin/Layout"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="Title" type="Label" parent="Card/Margin/Layout/Header"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_colors/font_color = Color(1, 0.84, 0.54, 1)
+theme_override_fonts/font = ExtResource("3_font")
+theme_override_font_sizes/font_size = 25
+text_overrun_behavior = 3
+
+[node name="Close" type="Button" parent="Card/Margin/Layout/Header"]
+custom_minimum_size = Vector2(48, 42)
+layout_mode = 2
+accessibility_name = "Close preview"
+theme_override_constants/icon_max_width = 24
+expand_icon = true
+icon_alignment = 1
+
+[node name="Stage" type="ColorRect" parent="Card/Margin/Layout"]
+layout_mode = 2
+size_flags_vertical = 3
+mouse_filter = 2
+color = Color(0.012, 0.014, 0.02, 1)
+
+[node name="Video" type="AspectRatioContainer" parent="Card/Margin/Layout/Stage"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+ratio = 1.7777778
+stretch_mode = 2
+
+[node name="Status" type="Label" parent="Card/Margin/Layout/Stage"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 24.0
+offset_right = -24.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_fonts/font = ExtResource("3_font")
+theme_override_font_sizes/font_size = 22
+horizontal_alignment = 1
+vertical_alignment = 1
+autowrap_mode = 2
+
+[node name="Controls" type="HBoxContainer" parent="Card/Margin/Layout"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="Backward" type="Button" parent="Card/Margin/Layout/Controls"]
+custom_minimum_size = Vector2(76, 44)
+layout_mode = 2
+accessibility_name = "Back 5 seconds"
+theme_override_fonts/font = ExtResource("3_font")
+theme_override_font_sizes/font_size = 18
+text = "← 5s"
+
+[node name="Playback" type="Button" parent="Card/Margin/Layout/Controls"]
+custom_minimum_size = Vector2(58, 44)
+layout_mode = 2
+theme_override_constants/icon_max_width = 26
+expand_icon = true
+icon_alignment = 1
+
+[node name="Forward" type="Button" parent="Card/Margin/Layout/Controls"]
+custom_minimum_size = Vector2(76, 44)
+layout_mode = 2
+accessibility_name = "Forward 5 seconds"
+theme_override_fonts/font = ExtResource("3_font")
+theme_override_font_sizes/font_size = 18
+text = "5s →"
+
+[node name="Time" type="Label" parent="Card/Margin/Layout/Controls"]
+layout_mode = 2
+theme_override_fonts/font = ExtResource("3_font")
+theme_override_font_sizes/font_size = 18
+
+[node name="Spacer" type="Control" parent="Card/Margin/Layout/Controls"]
+layout_mode = 2
+size_flags_horizontal = 3
+mouse_filter = 2
+
+[node name="VolumeLabel" type="Label" parent="Card/Margin/Layout/Controls"]
+layout_mode = 2
+theme_override_fonts/font = ExtResource("3_font")
+theme_override_font_sizes/font_size = 18
+text = "Volume"
+
+[node name="Volume" type="HSlider" parent="Card/Margin/Layout/Controls"]
+custom_minimum_size = Vector2(126, 30)
+layout_mode = 2
+size_flags_vertical = 4
+accessibility_name = "Clip volume"
+value = 100.0
+
+[node name="Fullscreen" type="Button" parent="Card/Margin/Layout/Controls"]
+custom_minimum_size = Vector2(50, 44)
+layout_mode = 2
+theme_override_constants/icon_max_width = 24
+expand_icon = true
+icon_alignment = 1

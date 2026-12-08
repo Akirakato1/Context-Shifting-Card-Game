@@ -12,6 +12,15 @@ static func for_recipient(
 	recipient_id: StringName,
 	role: int
 ) -> Dictionary:
+	return _project(state, recipient_id, role, false)
+
+
+static func for_replay(state: MatchState) -> Dictionary:
+	# Only the authority records this projection. Guests receive it after match completion.
+	return _project(state, &"", GameTypes.RecipientRole.SPECTATOR, true)
+
+
+static func _project(state: MatchState, recipient_id: StringName, role: int, replay: bool) -> Dictionary:
 	var active_contexts := FieldEffectResolver.active_contexts(
 		state.active_context, state.ability_deck.active_fields()
 	)
@@ -33,16 +42,16 @@ static func for_recipient(
 		host_snapshot["pile_counts"] = pile_counts
 		host_snapshot["ability_pile_count"] = ability_pile_count
 		return host_snapshot
-	var can_watch_hands: bool = (
+	var can_watch_hands: bool = replay or (
 		role == GameTypes.RecipientRole.SPECTATOR
 		and SpectatorView.can_watch(state, recipient_id)
 	)
-	var show_spectator_hands := can_watch_hands and (
+	var show_spectator_hands := replay or (can_watch_hands and (
 		state.phase in [
 			GameTypes.Phase.START, GameTypes.Phase.MAIN_1,
 			GameTypes.Phase.HAND_PLAY, GameTypes.Phase.MAIN_2,
 		]
-	)
+	))
 	var players: Array = []
 	var active_score_modifiers: Array = []
 	var player_ids := state.ordered_player_ids()
@@ -67,7 +76,7 @@ static func for_recipient(
 			and player.locked_context != null
 		):
 			projected_player["revealed_submission"] = _revealed_submission(player)
-		if can_watch_hands and player.active and not player.pending:
+		if can_watch_hands and not player.spectator and not player.pending and (player.active or replay):
 			if show_spectator_hands:
 				projected_player["spectator_hand"] = _spectator_hand(player, active_contexts)
 			projected_player["spectator_abilities"] = _spectator_abilities(player, state.phase)

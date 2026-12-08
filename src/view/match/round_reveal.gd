@@ -161,6 +161,9 @@ func _start_reveal() -> void:
 	for index in player_ids.size():
 		if index > 0:
 			_sequence.tween_callback(_select_player.bind(player_ids[index], true))
+		if _players[player_ids[index]].get("cards", []).is_empty():
+			_sequence.tween_interval(Types.MAIN_2_PASS_REVIEW_MSEC / 1000.0)
+			continue
 		_sequence.tween_method(_fade_hand, 0.0, 1.0, REVEAL_SECONDS).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 		_sequence.tween_method(_count_score, 0.0, 1.0, COUNT_SECONDS)
 		_sequence.tween_callback(_finish_score_count)

@@ -17,6 +17,7 @@ const HostNetworkSession = preload("res://src/network/host_network_session.gd")
 const ClientNetworkSession = preload("res://src/network/client_network_session.gd")
 const FakePeerTransport = preload("res://tests/network/fake_peer_transport.gd")
 const SpectatorView = preload("res://src/core/match/spectator_view.gd")
+const TableInk := preload("res://src/core/match/table_ink.gd")
 
 var _now_msec := 100
 
@@ -638,6 +639,77 @@ func test_reconnect_owner_receives_modified_values_without_public_target_history
 	assert_false(JSON.stringify(spectator_snapshot).contains(secret_card_id))
 	assert_false(opponent_snapshot.has("completed_manipulation_ids"))
 	assert_false(spectator_snapshot.has("private_staging"))
+
+
+func test_pen_layer_is_owned_by_sender_and_syncs_after_connection() -> void:
+	var controller := MatchController.new(MatchState.create(_config(), 85))
+	controller.begin_match(_now())
+	var transport := FakePeerTransport.new()
+	var host: HostNetworkSession = _host(controller, transport)
+	host.register_peer("peer-one", &"one", GameTypes.RecipientRole.ACTIVE_PLAYER)
+	host.register_peer("peer-two", &"two", GameTypes.RecipientRole.ACTIVE_PLAYER)
+	host.register_peer("peer-watch", &"watcher", GameTypes.RecipientRole.SPECTATOR)
+	var ink := TableInk.encode(PackedVector2Array([Vector2(0.1, 0.2), Vector2(0.3, 0.4)]))
+	var expected := {"ink": ink, "player_id": "one", "seat_index": 0}
+	var request := GameProtocol.encode(_envelope("view_update", "pen", "one", {"pen_layer": {"ink": ink}}))
+	var updates := []
+	host.pen_layer_changed.connect(func(layer: Dictionary): updates.append(layer))
+	transport.inject_message("peer-watch", request)
+	transport.inject_message("peer-two", request)
+	transport.inject_message("peer-one", GameProtocol.encode(_envelope(
+		"view_update", "forged", "one", {"pen_layer": {"ink": ink, "player_id": "two"}}
+	)))
+	assert_eq(updates, [])
+	transport.inject_message("peer-one", request)
+	host.poll()
+	assert_eq(updates, [expected])
+	assert_eq(_decoded_for(transport, "peer-one"), [], "The painter already has the local layer.")
+	for peer in ["peer-two", "peer-watch"]:
+		var messages := _decoded_for(transport, peer)
+		assert_eq(messages.size(), 1)
+		if not messages.is_empty():
+			assert_eq(messages[0].payload.get("pen_layer_changed"), expected)
+
+	transport.clear_sent()
+	host.unregister_peer("peer-one")
+	host.register_peer("peer-one-again", &"one", GameTypes.RecipientRole.ACTIVE_PLAYER)
+	host.poll()
+	var restored := _decoded_for(transport, "peer-one-again")
+	assert_eq(restored.size(), 1)
+	if not restored.is_empty():
+		assert_eq(restored[0].payload.get("pen_layer_changed"), expected)
+	var client_transport := FakePeerTransport.new()
+	var client := ClientNetworkSession.new(client_transport, "host", "match-1", &"one")
+	var received := []
+	client.pen_layer_changed.connect(func(layer: Dictionary): received.append(layer))
+	client_transport.inject_message("host", transport.sent[0].bytes)
+	assert_eq(received, [expected])
+
+	host.set_pen_layer(&"two", {"ink": ink})
+	host.set_pen_layer(&"two", {"ink": ""})
+	assert_true(host._pen_layers.has(&"two"), "Rapid updates are coalesced at a bounded rate.")
+	_now_msec += TableInk.UPDATE_INTERVAL_MSEC
+	host.poll()
+	assert_true(host._pen_layers.has(&"one"), "Clearing one layer keeps the other layer.")
+	assert_false(host._pen_layers.has(&"two"))
+	client.close()
+	host.close()
+
+
+func test_pen_transport_retries_only_the_latest_local_drawing() -> void:
+	var transport := FakePeerTransport.new()
+	var client := ClientNetworkSession.new(transport, "host", "match-1", &"one")
+	assert_eq(client.send_pen_layer({"ink": "not-base64"}), ERR_INVALID_DATA)
+	assert_eq(client.send_pen_layer({"ink": "A".repeat(TableInk.MAX_ENCODED_SIZE + 4)}), ERR_INVALID_DATA)
+	var ink := TableInk.encode(PackedVector2Array([Vector2.ZERO, Vector2.ONE]))
+	transport.send_error = ERR_BUSY
+	assert_eq(client.send_pen_layer({"ink": ink}), ERR_BUSY)
+	assert_eq(client.send_pen_layer({"ink": ""}), ERR_BUSY)
+	assert_true(transport.sent.is_empty())
+	transport.send_error = OK
+	client.poll()
+	assert_eq(_decoded_for(transport, "host").map(func(message): return message.payload), [{"pen_layer": {"ink": ""}}])
+	client.close()
 
 
 func _host(controller, transport: FakePeerTransport):

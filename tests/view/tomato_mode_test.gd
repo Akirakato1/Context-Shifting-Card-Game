@@ -1,6 +1,7 @@
 extends "res://tests/test_case.gd"
 
 const MATCH := preload("res://src/view/match/match_screen.tscn")
+const TableScenery := preload("res://src/view/match/table_scenery.gd")
 
 
 func test_tomato_toggle_aligns_with_the_dashboard_and_dims_when_off() -> void:
@@ -171,8 +172,8 @@ func test_first_person_splash_can_draw_over_a_hovered_field_effect() -> void:
 
 
 func test_tomato_flight_time_interpolates_linearly_in_board_space() -> void:
-	var origin := Vector2(1620, 687)
-	var near := Vector2(1620, 662)
+	var origin := Vector2(TableScenery.HAND_TRAY_RECT.end.x, MatchScreen.TOMATO_LAUNCH_Y)
+	var near := Vector2(origin.x, TableScenery.SCORE_BAR_TOP)
 	var far := Vector2.ZERO
 	assert_eq(MatchScreen._tomato_flight_msec(origin, near), 200)
 	assert_eq(MatchScreen._tomato_flight_msec(origin, far), 800)

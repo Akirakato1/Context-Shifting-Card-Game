@@ -13,6 +13,7 @@ signal leave_requested
 signal retry_requested
 
 const MatchButtonArt := preload("res://src/view/match/match_button_art.gd")
+const MenuButtonFeedback := preload("res://src/view/common/menu_button_feedback.gd")
 const AvatarCatalog := preload("res://src/view/common/avatar_catalog.gd")
 const BOT_DIFFICULTIES := ["Easy", "Standard", "Hard"]
 
@@ -49,9 +50,12 @@ var _settings_open := false
 func _ready() -> void:
 	for button: Button in [
 		_copy_code, _add_bot, _no_time_limit, _retry,
-		$Layout/StatusPanel/DetailsButton, $Layout/Footer/LeaveButton, _settings_button, _start_button,
+		$Layout/StatusPanel/DetailsButton, $Layout/Footer/LeaveButton,
+		_settings_button, _ready_button, _start_button,
 	]:
-		MatchButtonArt.skin(button, MatchButtonArt.ACTION)
+		MenuButtonFeedback.skin(button, MatchButtonArt.ACTION)
+	for dropdown: OptionButton in [_victory_mode, _visibility]:
+		MenuButtonFeedback.bind(dropdown)
 	if _victory_mode.item_count == 0:
 		_victory_mode.add_item("Score race", 0)
 		_victory_mode.add_item("Round-win race", 1)
@@ -285,7 +289,7 @@ func _render_bot_controls(row: HBoxContainer, player: Dictionary) -> void:
 		if _can_request_roster_change():
 			bot_difficulty_requested.emit(bot_id, level)
 	)
-	MatchButtonArt.skin(options, MatchButtonArt.ACTION)
+	MenuButtonFeedback.skin(options, MatchButtonArt.ACTION)
 	row.add_child(options)
 	var available: Array = player.get("bot_available_avatars", GameTypes.AVATAR_IDS)
 	var picker := _avatar_picker("BotAvatar", "Choose a portrait for this bot", player, available)
@@ -305,7 +309,7 @@ func _render_bot_controls(row: HBoxContainer, player: Dictionary) -> void:
 		if _can_request_roster_change():
 			remove_bot_requested.emit(bot_id)
 	)
-	MatchButtonArt.skin(remove, MatchButtonArt.ACTION)
+	MenuButtonFeedback.skin(remove, MatchButtonArt.ACTION)
 	row.add_child(remove)
 
 
@@ -317,7 +321,7 @@ func _avatar_picker(node_name: String, description: String, player: Dictionary, 
 	picker.custom_minimum_size.y = 40
 	picker.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	picker.add_theme_font_size_override("font_size", 21)
-	MatchButtonArt.skin(picker, MatchButtonArt.ACTION)
+	MenuButtonFeedback.skin(picker, MatchButtonArt.ACTION)
 	var avatars := picker.get_popup()
 	avatars.add_theme_constant_override("icon_max_width", 32)
 	var selected := GameTypes.canonical_avatar_id(str(player.get("avatar_id", "")))

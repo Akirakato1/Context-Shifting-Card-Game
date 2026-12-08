@@ -5,7 +5,7 @@ static func players(snapshot: Dictionary) -> Array:
 	if snapshot.get("local_role") != "spectator":
 		return []
 	return snapshot.get("players", []).filter(func(row: Dictionary) -> bool:
-		return row.has("spectator_abilities") and bool(row.get("connected", true))
+		return row.has("spectator_abilities") and (bool(snapshot.get("recording", false)) or bool(row.get("connected", true)))
 	)
 
 

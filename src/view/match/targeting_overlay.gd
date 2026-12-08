@@ -14,6 +14,7 @@ var _choices: Dictionary = {}
 var _current_step := 0
 var _player_labels: Dictionary = {}
 var _on_table := false
+var _observing := false
 
 @onready var _panel: PanelContainer = $Panel
 @onready var _dimmer: ColorRect = $Dimmer
@@ -24,15 +25,41 @@ var _on_table := false
 
 
 func begin(workflow: Dictionary, private_hand: Array = [], player_targets: Array = [], on_table := false) -> void:
+	_observing = false
+	_setup(workflow, private_hand, player_targets, on_table)
+	visible = not _steps.is_empty()
+	if visible:
+		_render_step()
+
+
+func observe(workflow: Dictionary, private_hand: Array, player_targets: Array, selection: Dictionary) -> void:
+	_observing = true
+	_setup(workflow, private_hand, player_targets, true)
+	_current_step = int(selection.get("step", -1))
+	_choices = selection.get("choices", {}).duplicate(true)
+	visible = _current_step >= 0 and _current_step < _steps.size()
+	if visible:
+		_render_step()
+
+
+func stop_observing() -> void:
+	if _observing:
+		_observing = false
+		visible = false
+
+
+func observation_state() -> Dictionary:
+	return {"step": _current_step, "choices": _choices.duplicate(true)}
+
+
+func _setup(workflow: Dictionary, private_hand: Array, player_targets: Array, on_table: bool) -> void:
 	_on_table = on_table
 	_dimmer.visible = not _on_table
+	$Panel/Layout/CancelButton.disabled = _observing
 	_player_labels.clear()
 	_steps = _resolved_steps(workflow.get("steps", []), private_hand, player_targets)
 	_choices.clear()
 	_current_step = 0
-	visible = not _steps.is_empty()
-	if visible:
-		_render_step()
 
 
 func reopen() -> void:
@@ -44,7 +71,7 @@ func reopen() -> void:
 
 
 func select_value(value: Variant) -> void:
-	if not visible or _current_step < 0 or _current_step >= _steps.size():
+	if _observing or not visible or _current_step < 0 or _current_step >= _steps.size():
 		return
 	var step: Dictionary = _steps[_current_step]
 	var eligible: Array = step.get("eligible", [])
@@ -112,7 +139,7 @@ func option_button(value: Variant) -> Button:
 
 
 func cancel(reason: StringName = &"cancelled") -> void:
-	if not visible:
+	if _observing or not visible:
 		return
 	visible = false
 	closed.emit(reason)
@@ -141,6 +168,9 @@ func _render_step() -> void:
 		for value in eligible:
 			var button := Button.new()
 			button.set_meta("choice", value)
+			button.disabled = _observing
+			if _observing and value in selected:
+				button.modulate = Color("ffcf57")
 			if kind == "suit":
 				button.icon = GameIcons.suit(int(value))
 				button.accessibility_name = GameTypes.suit_name(int(value))
@@ -187,7 +217,7 @@ func _update_completion() -> void:
 			complete = false
 	_commit.text = "ACTIVATE" if has_variable else "COMMIT"
 	_commit.visible = not _on_table or has_variable
-	_commit.disabled = not complete
+	_commit.disabled = _observing or not complete
 
 
 func _on_commit_pressed() -> void:

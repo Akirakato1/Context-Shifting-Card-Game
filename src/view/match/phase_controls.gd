@@ -6,6 +6,7 @@ signal card_target_requested(card_id: StringName)
 signal half_target_requested(card_id: StringName, half_index: int)
 signal hand_reordered_manually
 signal hand_card_flipped(card_id: StringName, top_half: int)
+signal hand_draft_edited
 signal interaction_sound(cue: StringName)
 
 const CARD_SCENE := preload("res://src/view/match/card_widget.tscn")
@@ -19,6 +20,7 @@ const AbilityDeckState := preload("res://src/core/abilities/ability_deck_state.g
 const Rational := preload("res://src/core/common/rational.gd")
 const GameIcons := preload("res://src/view/common/game_icons.gd")
 const MatchButtonArt := preload("res://src/view/match/match_button_art.gd")
+const TableScenery := preload("res://src/view/match/table_scenery.gd")
 const SCORE_COLORS := {
 	"Base": Color("#ffffff"), "Hand": Color("#8ac7ff"), "Context": Color("#ff9393"),
 	"Field": Color("#99dfaa"), "Total": Color("#ffffff"),
@@ -32,6 +34,8 @@ const HAND_SLIDE_SECONDS := 0.16
 const HAND_SLOT_HEIGHT := 312.0
 const STAGED_CARD_LIFT := 20.0
 const SABOTAGE_HIGHLIGHT_SECONDS := 4.5
+const SCORE_FORMULA_FONT_SIZE := 28
+const SCORE_FORMULA_MIN_FONT_SIZE := 18
 
 class ScoreClause extends HBoxContainer:
 	var name_label: Label
@@ -99,6 +103,7 @@ var _ability_focus_held := false
 var _authoritative_staging_signature: Array = []
 var _score_preview := ScorePreview.new()
 var _score_clauses: Dictionary[String, ScoreClause] = {}
+var _score_formula_labels: Array[Label] = []
 var _sort_key := -2
 var _rank_sort_ascending := true
 var _hand_drag_card: StringName
@@ -141,6 +146,7 @@ func _ready() -> void:
 		score_font = ThemeDB.get_fallback_font()
 		_main_ready.add_theme_font_override("font", score_font)
 	resized.connect(_position_phase_content)
+	resized.connect(_fit_score_formula)
 	_build_start_keypads()
 	set_process_input(table_cockpit)
 	if table_cockpit:
@@ -281,12 +287,15 @@ func _position_phase_content() -> void:
 
 
 func _layout_cockpit() -> void:
-	var preview: Control = $HandPlayControls/Preview
+	var preview: VBoxContainer = $HandPlayControls/Preview
 	preview.anchor_left = 0.0
+	preview.alignment = BoxContainer.ALIGNMENT_CENTER
 	preview.offset_left = 10
-	preview.offset_top = 8
+	preview.offset_top = TableScenery.SCORE_BAR_TOP - TableScenery.COCKPIT_TOP
 	preview.offset_right = -220
-	preview.offset_bottom = 52
+	preview.offset_bottom = TableScenery.HOTBAR_TOP - TableScenery.COCKPIT_TOP
+	score_effects.offset_top += preview.offset_top
+	score_effects.offset_bottom += preview.offset_top
 	var reason: Control = $HandPlayControls/InvalidReason
 	reason.anchor_left = 0.0
 	reason.offset_left = 10
@@ -426,6 +435,7 @@ func click_card(card_id: StringName) -> void:
 	interaction_sound.emit(&"select")
 	_status.text = ""
 	_render_hand_play()
+	hand_draft_edited.emit()
 
 
 func choose_half(card_id: StringName, half_index: int) -> void:
@@ -444,6 +454,7 @@ func choose_half(card_id: StringName, half_index: int) -> void:
 	_staged[card_id]["half_index"] = half_index
 	interaction_sound.emit(&"flip")
 	_render_hand_play()
+	hand_draft_edited.emit()
 
 
 func set_joker_choice(card_id: StringName, half_index: int, context: int, suit: int, rank: int = -1) -> void:
@@ -476,6 +487,7 @@ func set_joker_choice(card_id: StringName, half_index: int, context: int, suit: 
 		if int(pick.half_index) == half_index:
 			pick.merge({"context": context, "suit": suit, "rank": chosen_rank}, true)
 	_render_hand_play()
+	hand_draft_edited.emit()
 
 
 func _can_configure_jokers() -> bool:
@@ -1326,6 +1338,7 @@ func _render_cockpit_preview(fixture_preview: Dictionary) -> void:
 	_set_score_value("Context", _preview_factor_text(score, "context_hand"), _factor_score_rows(score, "context_hand"))
 	_set_score_value("Field", _preview_factor_text(score, "field"), _factor_score_rows(score, "field"))
 	_set_score_value("Total", str(score.get("final_score", "—")), _total_score_rows(score, hand_name, context_name))
+	_fit_score_formula()
 	_invalid_reason.text = "Submitted · waiting for the other hands" if _hand_is_locked() else str(preview.get("invalid_reason", "")).replace("_", " ")
 
 
@@ -1349,11 +1362,29 @@ func _add_formula_label(parent: Control, node_name: String, text: String, color:
 	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	label.text = text
 	label.add_theme_color_override("font_color", color)
-	label.add_theme_font_size_override("font_size", 22)
+	label.add_theme_font_size_override("font_size", SCORE_FORMULA_FONT_SIZE)
 	if score_font != null:
 		label.add_theme_font_override("font", score_font)
 	parent.add_child(label)
+	_score_formula_labels.append(label)
 	return label
+
+
+func _fit_score_formula() -> void:
+	if _score_formula_labels.is_empty():
+		return
+	var preview := _preview_factors.get_parent_control()
+	var row_width := size.x + preview.offset_right - preview.offset_left
+	var gap_width := _preview_factors.get_theme_constant("separation") * (_score_formula_labels.size() - 1)
+	var font := _score_formula_labels[0].get_theme_font("font")
+	var text_width := 0.0
+	for label in _score_formula_labels:
+		text_width += ceilf(font.get_string_size(label.text, HORIZONTAL_ALIGNMENT_LEFT, -1, SCORE_FORMULA_FONT_SIZE).x)
+	var font_size := clampi(floori(SCORE_FORMULA_FONT_SIZE * (row_width - gap_width) / maxf(text_width, 1.0)),
+		SCORE_FORMULA_MIN_FONT_SIZE, SCORE_FORMULA_FONT_SIZE)
+	for label in _score_formula_labels:
+		if label.get_theme_font_size("font_size") != font_size:
+			label.add_theme_font_size_override("font_size", font_size)
 
 
 func _set_score_value(key: String, text: String, rows: Array) -> void:
@@ -1594,14 +1625,16 @@ func _refresh_buttons() -> void:
 			return bool(player.get("ready", false)) or (_ready_on_host and str(player.get("player_id", "")) == local_id)
 		).size()
 		$MainControls/Hint.text = "%d / %d players ready" % [ready_count, active.size()] if not active.is_empty() else ""
+		var reviewing := _phase == PHASE_MAIN_2 and _ready_on_host and ready_count == active.size()
+		var can_continue := reviewing and bool(_model.get("is_practice", false))
 		_main_ready.disabled = (
-			_input_locked or _ability_focus_held or _pending.has(&"set_ready") or _ready_on_host
+			_input_locked or _ability_focus_held or _pending.has(&"set_ready") or (_ready_on_host and not can_continue)
 		)
 		_main_ready.text = "READY"
-		if _ready_on_host:
-			_main_ready.text = (
-				"REVIEWING…" if _phase == PHASE_MAIN_2 and ready_count == active.size() else "READY ✓"
-			)
+		if reviewing:
+			_main_ready.text = "CONTINUE" if can_continue else "REVIEWING…"
+		elif _ready_on_host:
+			_main_ready.text = "READY ✓"
 	elif _phase == PHASE_END:
 		_update_end_button()
 
@@ -1643,7 +1676,10 @@ func _request_ready() -> bool:
 		_phase in [PHASE_MAIN_1, PHASE_MAIN_2] and _main_ready.is_visible_in_tree()
 		and not _main_ready.disabled
 	):
-		_emit_intent(&"set_ready", {"ready": true})
+		var payload := {"ready": true}
+		if _phase == PHASE_MAIN_2 and _ready_on_host:
+			payload["skip_review"] = true
+		_emit_intent(&"set_ready", payload)
 		return true
 	return false
 

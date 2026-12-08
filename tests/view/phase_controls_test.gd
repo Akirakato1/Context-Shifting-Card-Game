@@ -71,6 +71,31 @@ func test_ready_shortcut_respects_phase_focus_pending_and_host_readiness() -> vo
 	await _unmount(controls)
 
 
+func test_practice_review_can_continue_when_the_empty_tray_has_already_readied() -> void:
+	var controls = await _mount_controls()
+	var intents: Array[StringName] = []
+	controls.intent_requested.connect(func(kind: StringName, _payload: Dictionary): intents.append(kind))
+	var main := _model(GameTypes.Phase.MAIN_2, _hand(), {
+		"private_player_id": "p1", "is_practice": true,
+		"players": [{"player_id": "p1", "active": true, "ready": true},
+			{"player_id": "bot", "active": true, "ready": false}],
+	})
+	controls.render(main)
+	var ready_button: Button = controls.get_node("MainControls/ReadyButton")
+	assert_true(ready_button.disabled)
+	main.players[1].ready = true
+	main.is_practice = false
+	controls.render(main)
+	assert_true(ready_button.disabled)
+	main.is_practice = true
+	controls.render(main)
+	assert_false(ready_button.disabled)
+	assert_eq(ready_button.text, "CONTINUE")
+	assert_true(controls.trigger_ready_shortcut())
+	assert_eq(intents, [&"set_ready"])
+	await _unmount(controls)
+
+
 func test_pending_hand_draw_keeps_its_slot_across_render_and_reorder() -> void:
 	var controls = await _mount_controls()
 	if controls == null:

@@ -73,6 +73,10 @@ func refresh_bubble() -> void:
 		_title.text = "Ask me during Hand Play"
 		GameIcons.write(_body, "I can find your best guaranteed hand when it’s time to play cards.")
 		_prompt.text = "Click Zetty again to close."
+	elif bool(_model.get("private_staging", {}).get("hand_locked", false)):
+		_title.text = "Hand submitted"
+		GameIcons.write(_body, "Unlock your hand to review or edit your play.")
+		_prompt.text = "Click Zetty again to close."
 	else:
 		_show_hint(hint, plan)
 	_panel.reset_size()
@@ -235,7 +239,8 @@ func _show_plan(plan: Dictionary) -> void:
 				names.append(label)
 		var message := "Pass this hand." if faces.is_empty() else " + ".join(names)
 		if not faces.is_empty():
-			message += "\n" + _staging_instruction(faces)
+			var staging := _staging_instruction(faces)
+			message += "\n" + ("The suggested cards are staged." if staging.is_empty() else staging)
 		message += "\nThe estimate assumes no new opponent effects."
 		GameIcons.write(_body, message)
 		_prompt.text = "Click Zetty again for the play sequence."
@@ -259,35 +264,46 @@ func _category_label(plan: Dictionary, kind: String) -> String:
 
 func _play_sequence(plan: Dictionary) -> String:
 	var actions := PackedStringArray()
+	var pending := str(plan.get("pending_manipulation", ""))
 	if bool(plan.get("cancel_pending_manipulation", false)):
 		actions.append("Cancel the ability you have open.")
+		pending = ""
 	for play: Dictionary in plan.get("hand_play", []):
+		var preparations := PackedStringArray()
 		for prep: Dictionary in play.get("joker_choices", []):
 			var id := StringName(prep.card_id)
 			var slot := _card_slots([id])
 			var position := _half_position(id, prep.half_index)
 			if slot.is_empty():
 				continue
+			var current: Vector3i = _hand_controls.joker_draft_values(id, prep.half_index)
 			if play.choices.has("halves"):
-				actions.append("Set the suit of the Joker on the %s of card %s to %s." % [
+				if current.y == prep.suit:
+					continue
+				preparations.append("Set the suit of the Joker on the %s of card %s to %s." % [
 					position, slot, GameTypes.suit_name(prep.suit),
 				])
 			else:
+				if current.x == prep.context:
+					continue
 				var active_contexts: Array = _model.get("active_contexts", [_model.get("active_context", 0)])
 				if position == "top half" and prep.context not in active_contexts:
-					var current: Vector3i = _hand_controls.joker_draft_values(id, prep.half_index)
-					if current.x == prep.context:
-						continue
-					actions.append("Flip card %s to put the Joker on the bottom." % slot)
+					preparations.append("Flip card %s to put the Joker on the bottom." % slot)
 					position = "bottom half"
-				actions.append("Set the context of the Joker on the %s of card %s to %s." % [
+				preparations.append("Set the context of the Joker on the %s of card %s to %s." % [
 					position, slot, GameTypes.context_name(prep.context),
 				])
-		var action := "Play %s." % _ability_name(play.copy_id)
+		var already_open := pending == str(play.copy_id)
+		if already_open and not preparations.is_empty():
+			actions.append("Cancel the ability you have open.")
+			already_open = false
+		actions.append_array(preparations)
 		var choices := _describe_choices(play.choices)
-		if not choices.is_empty():
-			action += " " + choices
-		actions.append(action)
+		if already_open and not choices.is_empty():
+			actions.append(choices)
+		else:
+			var action := "Play %s." % _ability_name(play.copy_id)
+			actions.append(action if choices.is_empty() else action + " " + choices)
 	var handled_flips: Array[StringName] = []
 	for selection: Dictionary in plan.get("submission", []):
 		var slot := _card_slots([selection.card_id])
@@ -297,20 +313,23 @@ func _play_sequence(plan: Dictionary) -> String:
 		if jokers.is_empty():
 			continue
 		for joker: Dictionary in jokers:
-			if joker.half_index == selection.half_index:
+			if joker.half_index == selection.half_index and not _joker_choice_matches(selection.card_id, joker):
 				actions.append(_joker_instruction(joker, _half_position(selection.card_id, joker.half_index), slot))
 		var card_id := StringName(selection.card_id)
 		if _hand_controls._top_half(card_id) != int(selection.half_index):
 			actions.append("Flip card %s." % slot)
 			handled_flips.append(card_id)
 		for joker: Dictionary in jokers:
-			if joker.half_index != selection.half_index:
+			if joker.half_index != selection.half_index and not _joker_choice_matches(selection.card_id, joker):
 				actions.append(_joker_instruction(joker, "bottom half", slot))
 	var faces: Array = plan.get("faces", [])
 	if faces.is_empty():
-		actions.append("Clear any staged cards and press Pass.")
+		var staged: Array = _hand_controls.staged_order()
+		actions.append("Press Pass." if staged.is_empty() else "Clear the staged cards and press Pass.")
 	else:
-		actions.append(_staging_instruction(faces, handled_flips))
+		var staging := _staging_instruction(faces, handled_flips)
+		if not staging.is_empty():
+			actions.append(staging)
 		actions.append("Press Submit Hand.")
 	for play: Dictionary in plan.get("main_2", []):
 		actions.append("In Main Phase 2, right-click %s, then left-click the same card to play it on yourself." % _ability_name(play.copy_id))
@@ -360,17 +379,34 @@ func _joker_instruction(joker: Dictionary, position: String, slot: String) -> St
 	]
 
 
+func _joker_choice_matches(card_id: Variant, choice: Dictionary) -> bool:
+	var current: Vector3i = _hand_controls.joker_draft_values(StringName(card_id), choice.half_index)
+	return current == Vector3i(choice.context, choice.suit, choice.get("rank", current.z))
+
+
 func _staging_instruction(faces: Array, handled_flips: Array[StringName] = []) -> String:
-	var card_ids: Array = []
+	var desired_ids: Array[StringName] = []
+	var stage_ids: Array = []
 	var flip_ids: Array = []
 	for face: Dictionary in faces:
-		card_ids.append(face.card_id)
 		var card_id := StringName(face.card_id)
+		desired_ids.append(card_id)
+		if not _hand_controls.has_staged_card(card_id):
+			stage_ids.append(card_id)
 		if card_id not in handled_flips and _hand_controls._top_half(card_id) != int(face.selected_half_index):
 			flip_ids.append(face.card_id)
+	var extras: Array = _hand_controls.staged_order().filter(func(id: StringName) -> bool: return id not in desired_ids)
+	var extra_slots := _card_slots(extras)
 	var flip_slots := _card_slots(flip_ids)
-	var flip_text := "Flip cards %s before staging. " % flip_slots if not flip_slots.is_empty() else ""
-	return "%sSelect cards %s to stage, counting from the left." % [flip_text, _card_slots(card_ids)]
+	var stage_slots := _card_slots(stage_ids)
+	var instructions := PackedStringArray()
+	if not extra_slots.is_empty():
+		instructions.append("Unstage cards %s." % extra_slots)
+	if not flip_slots.is_empty():
+		instructions.append("Flip cards %s." % flip_slots)
+	if not stage_slots.is_empty():
+		instructions.append("Select cards %s to stage, counting from the left." % stage_slots)
+	return " ".join(instructions)
 
 
 func _card_slots(card_ids: Array) -> String:

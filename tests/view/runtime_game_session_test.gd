@@ -6,6 +6,8 @@ const GameTypes = preload("res://src/core/common/game_types.gd")
 const FakePeerTransport = preload("res://tests/network/fake_peer_transport.gd")
 const GameProtocol = preload("res://src/network/game_protocol.gd")
 const AvatarCatalog = preload("res://src/view/common/avatar_catalog.gd")
+const ReplayLibrary := preload("res://src/view/replay/replay_library.gd")
+const PracticeHandHint := preload("res://src/view/app/practice_hand_hint.gd")
 
 
 class RuntimeTransport extends FakePeerTransport:
@@ -173,6 +175,125 @@ func test_practice_hint_calculates_before_click_and_refreshes_after_a_hand_chang
 		await Engine.get_main_loop().create_timer(0.01).timeout
 	assert_eq(snapshots[-1].get("practice_hint", {}).get("plan", {}).get("score"), 4)
 	runtime.close()
+
+
+func test_zetty_keeps_the_optimal_suffix_for_a_matching_move_and_replans_after_a_deviation() -> void:
+	var runtime := RuntimeGameSession.new(null, Callable(self, "_now"))
+	assert_eq(runtime.start_practice(), OK)
+	assert_eq(runtime.start_match(), OK)
+	var state: MatchState = runtime._controller.state
+	state.phase = GameTypes.Phase.HAND_PLAY
+	state.active_context = GameTypes.Context.RISE
+	var host: PlayerState = state.players[&"host"]
+	host.hand.clear()
+	for card_number in 2:
+		host.hand.append(FullCardState.new(StringName("pair-%d" % card_number),
+			HalfCardState.new(StringName("rise-%d" % card_number), GameTypes.Context.RISE, 1, card_number),
+			HalfCardState.new(StringName("fall-%d" % card_number), GameTypes.Context.FALL, 5, card_number)))
+	host.ability_hand.clear()
+	for definition in AbilityCatalog.manipulation_designs():
+		if definition.id == &"mirror_rank":
+			for copy_number in 2:
+				var mirror := AbilityState.new(StringName("mirror-%d" % copy_number), definition)
+				mirror.move_to(AbilityState.Zone.HAND, &"host")
+				host.ability_hand.append(mirror)
+		elif definition.id == &"high_roll":
+			var roll := AbilityState.new(&"rng-roll", definition)
+			roll.move_to(AbilityState.Zone.HAND, &"host")
+			host.ability_hand.append(roll)
+	var hint := runtime._practice_hint
+	await _wait_for_zetty(hint, state)
+	assert_eq(hint.view.get("status"), "ready")
+	var plan: Dictionary = hint.view.get("plan", {}).duplicate(true)
+	var plays: Array = plan.get("hand_play", [])
+	assert_false(plan.has("hand_checkpoints"))
+	assert_false(plan.has("submission_checkpoint"))
+	assert_eq(plays.size(), 2)
+	if plays.size() != 2:
+		runtime.close()
+		return
+	var generation := hint._generation
+	host.hand.reverse()
+	host.ability_hand.reverse()
+	hint.refresh(state, &"host")
+	assert_eq(hint._generation, generation, "Changing card order must reuse the same plan")
+	_zetty_command(runtime, "open-exploration", &"stage_manipulation", {"copy_id": "rng-roll"})
+	assert_eq(hint._generation, generation, "Opening an unplanned card should not launch the solver")
+	assert_true(hint.view.get("plan", {}).get("cancel_pending_manipulation", false))
+	_zetty_command(runtime, "close-exploration", &"cancel_manipulation")
+	assert_eq(hint._generation, generation)
+	var first: Dictionary = plays[0]
+	_zetty_command(runtime, "open-first", &"stage_manipulation", {"copy_id": str(first.copy_id)})
+	assert_eq(hint._generation, generation)
+	assert_false(hint.view.get("plan", {}).get("cancel_pending_manipulation", true))
+	_zetty_command(runtime, "commit-first", &"commit_manipulation", {"choices": first.choices})
+	assert_eq(hint._generation, generation, "The expected deterministic effect must not launch a new search")
+	assert_eq(hint.view.get("plan", {}).get("score"), plan.score)
+	assert_eq(hint.view.get("plan", {}).get("hand_play"), [plays[1]])
+	host.hand_locked = true
+	hint.refresh(state, &"host")
+	assert_true(hint.view.is_empty())
+	host.hand_locked = false
+	hint.refresh(state, &"host")
+	assert_eq(hint._generation, generation, "Unlocking the same hand should restore the suffix")
+	assert_eq(hint.view.get("plan", {}).get("hand_play"), [plays[1]])
+	_zetty_command(runtime, "open-second", &"stage_manipulation", {"copy_id": str(plays[1].copy_id)})
+	_zetty_command(runtime, "wrong-target", &"commit_manipulation", {"choices": first.choices})
+	assert_eq(hint._generation, generation + 1, "The right ability on the wrong target changes the search")
+	await _wait_for_zetty(hint, state)
+	assert_true(int(hint.view.get("plan", {}).get("score", -1)) < int(plan.score))
+	_zetty_command(runtime, "open-rng", &"stage_manipulation", {"copy_id": "rng-roll"})
+	assert_eq(hint._generation, generation + 1)
+	_zetty_command(runtime, "roll", &"commit_manipulation", {"choices": first.choices})
+	assert_eq(hint._generation, generation + 2, "Playing the RNG ability invalidates the guaranteed plan")
+	runtime.close()
+
+
+func test_zetty_keeps_the_plan_when_submitting_its_final_joker_choices() -> void:
+	var runtime := RuntimeGameSession.new(null, Callable(self, "_now"))
+	assert_eq(runtime.start_practice(), OK)
+	assert_eq(runtime.start_match(), OK)
+	var state: MatchState = runtime._controller.state
+	state.phase = GameTypes.Phase.HAND_PLAY
+	state.active_context = GameTypes.Context.RISE
+	var host: PlayerState = state.players[&"host"]
+	host.ability_hand.clear()
+	var joker := HalfCardState.new(&"joker-top", GameTypes.Context.RISE, 0, HalfCardState.NO_SUIT, GameTypes.HalfKind.JOKER)
+	joker.initialize_joker_context(GameTypes.Context.RISE)
+	host.hand.assign([
+		FullCardState.new(&"joker", joker, HalfCardState.new(&"joker-bottom", GameTypes.Context.FALL, 5, GameTypes.Suit.SEA)),
+		FullCardState.new(&"ten", HalfCardState.new(&"ten-top", GameTypes.Context.RISE, 10, GameTypes.Suit.SEA),
+			HalfCardState.new(&"ten-bottom", GameTypes.Context.FALL, 4, GameTypes.Suit.SEA)),
+	])
+	var hint := runtime._practice_hint
+	await _wait_for_zetty(hint, state)
+	assert_eq(hint.view.get("status"), "ready")
+	var plan: Dictionary = hint.view.get("plan", {}).duplicate(true)
+	if plan.is_empty():
+		runtime.close()
+		return
+	var generation := hint._generation
+	var old_value := joker.effective_rank()
+	_zetty_command(runtime, "stage-planned-joker", &"stage_hand", {"cards": plan.submission})
+	assert_ne(joker.effective_rank(), old_value, "The planned Joker choice must change the authoritative face")
+	assert_eq(hint._generation, generation, "Staging the recommended Joker should reuse the score and plan")
+	assert_eq(hint.view.get("plan", {}).get("score"), plan.score)
+	runtime.close()
+
+
+func _wait_for_zetty(hint: PracticeHandHint, state: MatchState) -> void:
+	var deadline := Time.get_ticks_msec() + 2000
+	while Time.get_ticks_msec() < deadline:
+		hint.refresh(state, &"host")
+		if hint.view.get("status") == "ready":
+			return
+		await Engine.get_main_loop().create_timer(0.01).timeout
+
+
+func _zetty_command(runtime: RuntimeGameSession, id: String, kind: StringName, payload: Dictionary = {}) -> void:
+	var result: CommandResult = runtime._controller.submit(GameCommand.new(StringName(id), &"host", kind, payload), _now())
+	assert_true(result.accepted, "Expected command %s to succeed" % id)
+	runtime._publish_authority(result.events)
 
 
 func test_hosted_zetty_toggle_is_public_but_the_guest_hint_is_private() -> void:
@@ -809,6 +930,49 @@ func test_fresh_guest_gateway_readies_after_reconnecting_to_the_same_seat() -> v
 	fresh_gateway.bind_session(null)
 	guest.close()
 	host.close()
+	store.clear()
+
+
+func test_completed_online_match_saves_the_same_replay_on_host_and_guest() -> void:
+	var host_transport := RuntimeTransport.new()
+	var guest_transport := RuntimeTransport.new()
+	var host := RuntimeGameSession.new(host_transport, Callable(self, "_now"))
+	var store := ReconnectStore.new("user://replay-history-test-%d.json" % Time.get_ticks_usec())
+	var guest := RuntimeGameSession.new(guest_transport, Callable(self, "_now"), store)
+	host._replay_library = ReplayLibrary.new("user://replay-tests/" + ReplayLibrary.new_id())
+	guest._replay_library = ReplayLibrary.new("user://replay-tests/" + ReplayLibrary.new_id())
+	assert_eq(host.start_host("ws://127.0.0.1:8080", "Mira"), OK)
+	host_transport.lobby_created.emit("ABC234")
+	assert_eq(guest.start_join("ws://127.0.0.1:8080", "ABC234", "active", "Noah"), OK)
+	guest_transport.join_status.emit("approved", {"peer_id": "noah", "role": "active"})
+	guest_transport.peer_connected.emit("host")
+	_connect_peer(host_transport, "noah", "active")
+	_deliver(host_transport, guest_transport, "noah", "host")
+	_ready_lobby_guests(host)
+	assert_eq(host.start_match(), OK)
+	_deliver(host_transport, guest_transport, "noah", "host")
+	assert_true(host._replay_library.entries("match").is_empty())
+	assert_true(guest._replay_library.entries("match").is_empty())
+	assert_false(guest._client_session.latest_snapshot.players[0].has("spectator_hand"))
+	host._controller.state.match_complete = true
+	host._publish_authority(host._controller._complete_end(_now()))
+	var now := _now()
+	for step: int in 12:
+		host._host_session._send_replay_chunks(now + step * 80)
+		_deliver(host_transport, guest_transport, "noah", "host")
+	var host_rows := host._replay_library.entries("match")
+	var guest_rows := guest._replay_library.entries("match")
+	assert_eq(host_rows.size(), 1)
+	assert_eq(guest_rows.size(), 1)
+	if not host_rows.is_empty() and not guest_rows.is_empty():
+		assert_eq(host_rows[0].id, guest_rows[0].id)
+		assert_eq(guest_rows[0].player_id, "noah")
+		var record := guest._replay_library.load_match(guest_rows[0].id)
+		assert_true(record.timeline[0][2].delta.players[0].has("spectator_hand"))
+		host._replay_library.remove("match", host_rows[0].id)
+		guest._replay_library.remove("match", guest_rows[0].id)
+	host.close()
+	guest.close()
 	store.clear()
 
 

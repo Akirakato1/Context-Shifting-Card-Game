@@ -2,12 +2,14 @@ extends SceneTree
 
 const TEST_SUFFIX := "_test.gd"
 const WEBRTC_EXTENSION := "res://addons/webrtc_native/webrtc_native.gdextension"
+const ReplayLibrary := preload("res://src/view/replay/replay_library.gd")
 
 var _failed_tests := 0
 var _passed_tests := 0
 
 
 func _initialize() -> void:
+	ReplayLibrary.default_directory = "user://replay-tests/" + ReplayLibrary.new_id()
 	if FileAccess.file_exists(WEBRTC_EXTENSION):
 		GDExtensionManager.load_extension(WEBRTC_EXTENSION)
 	call_deferred("_run")

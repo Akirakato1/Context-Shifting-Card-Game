@@ -5,6 +5,7 @@ signal ability_activated(copy_id: StringName, ability: Dictionary)
 signal ability_primed(copy_id: StringName, ability: Dictionary)
 signal self_target_requested(copy_id: StringName)
 signal ability_cancel_requested
+signal drawer_toggled
 signal interaction_sound(cue: StringName)
 signal discards_confirmed(copy_ids: Array[String])
 
@@ -28,6 +29,8 @@ var _pending_draws: Dictionary[StringName, bool] = {}
 var _card_targets: Dictionary[StringName, Vector2] = {}
 var _card_tweens: Dictionary[StringName, Tween] = {}
 var _expanded := false
+var _recorded_drawer := false
+var _expanded_before_replay := false
 var _target_behind_drawer := false
 var _input_locked := false
 var _focused_id: StringName
@@ -167,6 +170,22 @@ func open_drawer() -> void:
 
 func observation_order() -> Array:
 	return (_order if _drag_order.is_empty() else _drag_order).map(str)
+
+
+func drawer_open() -> bool:
+	return _expanded
+
+
+func set_recorded_drawer(open: Variant) -> void:
+	var following := open is bool
+	if following and not _recorded_drawer:
+		_expanded_before_replay = _expanded
+	elif not following and _recorded_drawer:
+		_expanded = _expanded_before_replay
+	_recorded_drawer = following
+	if following:
+		_expanded = open
+	_update_toggle()
 
 
 func set_watched_presentation(order: Array, focused: StringName) -> void:
@@ -431,6 +450,8 @@ func clear_primed_ability() -> void:
 
 
 func _on_toggle_pressed() -> void:
+	if _recorded_drawer:
+		return
 	if _discarding or not _activating_id.is_empty():
 		interaction_sound.emit(&"invalid")
 		return
@@ -439,12 +460,13 @@ func _on_toggle_pressed() -> void:
 		_set_focused_id(&"")
 	_expanded = not _expanded
 	_update_toggle()
+	drawer_toggled.emit()
 
 
 func _update_toggle() -> void:
 	_drawer.visible = _expanded and (_discarding or not _target_behind_drawer)
 	_toggle.text = "ABILITIES  %d  %s" % [_abilities.size(), "▼" if _drawer.visible else "▲"]
-	_toggle.disabled = _discarding or (_abilities.is_empty() and not _expanded)
+	_toggle.disabled = _recorded_drawer or _discarding or (_abilities.is_empty() and not _expanded)
 	_details_mode.disabled = _abilities.is_empty()
 
 

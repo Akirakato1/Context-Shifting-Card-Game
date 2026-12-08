@@ -7,6 +7,7 @@ signal snapshot_applied(snapshot: Dictionary, sequence: int)
 signal spectator_views_received(views: Dictionary)
 signal tomato_thrown(payload: Dictionary)
 signal piano_note_changed(payload: Dictionary)
+signal pen_layer_changed(payload: Dictionary)
 signal session_failed(reason: String)
 signal connection_state_changed(state: Dictionary)
 signal leave_completed
@@ -18,6 +19,7 @@ const ContextHandCatalog = preload("res://src/core/scoring/context_hand_catalog.
 const ScoringReference = preload("res://src/view/app/scoring_reference.gd")
 const GameCommand = preload("res://src/core/commands/game_command.gd")
 const DomainEvent := preload("res://src/core/events/domain_event.gd")
+const EventKinds := preload("res://src/core/events/event_kinds.gd")
 const MatchConfig = preload("res://src/core/match/match_config.gd")
 const MatchState = preload("res://src/core/match/match_state.gd")
 const MatchController = preload("res://src/core/match/match_controller.gd")
@@ -28,9 +30,13 @@ const HostNetworkSession = preload("res://src/network/host_network_session.gd")
 const ClientNetworkSession = preload("res://src/network/client_network_session.gd")
 const ReconnectStore = preload("res://src/network/reconnect_store.gd")
 const NetworkDiagnostics = preload("res://src/network/network_diagnostics.gd")
+const GameProtocol := preload("res://src/network/game_protocol.gd")
 const BotMatchRunner = preload("res://src/core/match/bot_match_runner.gd")
 const AvatarCatalog := preload("res://src/view/common/avatar_catalog.gd")
 const PracticeHandHint := preload("res://src/view/app/practice_hand_hint.gd")
+const SpectatorView := preload("res://src/core/match/spectator_view.gd")
+const ReplayRecorder := preload("res://src/view/replay/replay_recorder.gd")
+const ReplayLibrary := preload("res://src/view/replay/replay_library.gd")
 
 const MATCH_ID := "shift-match"
 const HOST_PLAYER_ID := &"host"
@@ -70,6 +76,10 @@ var _bot_runner := BotMatchRunner.new()
 var _practice_hint := PracticeHandHint.new()
 var _zetty_hints: Dictionary[StringName, PracticeHandHint] = {}
 var _pending_view_update := {}
+var _pen_layers: Dictionary[StringName, Dictionary] = {}
+var _replay := ReplayRecorder.new()
+var _replay_library := ReplayLibrary.new()
+var _replay_written := false
 
 
 func _init(
@@ -485,6 +495,7 @@ func start_match() -> Error:
 	var events: Array = _controller.begin_match(_now_msec())
 	if events.is_empty():
 		return ERR_INVALID_DATA
+	_pen_layers.clear()
 	_publish_authority(events)
 	return OK
 
@@ -515,18 +526,25 @@ func reset_for_rematch(start_immediately: bool = false) -> Error:
 	):
 		return ERR_UNAVAILABLE
 	_controller.reset_for_rematch(Time.get_ticks_usec(), GameTypes.Phase.START)
+	_replay.reset()
+	_replay_written = false
 	var events: Array = _controller.begin_match(_now_msec()) if start_immediately else []
 	_publish_authority(events)
 	return OK
 
 
 func update_match_view(view: Dictionary) -> void:
-	if _closed or _role != "active" or _is_practice:
+	if _closed or _role != "active":
 		return
-	if _mode == "host" and _host_session != null:
+	if _is_practice and _controller != null:
+		_replay.record_view(str(_local_player_id), SpectatorView.from_player(_controller.state, _local_player_id, view), _now_msec())
+	elif _mode == "host" and _host_session != null:
 		_host_session.update_player_view(_local_player_id, view)
 	elif _mode == "client" and _client_session != null and not _reconnect_pending:
 		_pending_view_update = view.duplicate(true)
+		# Fixed-size ability choices can commit in the same frame they are selected.
+		# Send the view before the intent so the host can still identify the ability.
+		_flush_match_view()
 
 
 func send_tomato(payload: Dictionary) -> void:
@@ -545,6 +563,32 @@ func send_piano_note(payload: Dictionary) -> void:
 		_host_session.set_piano_note(_local_player_id, payload)
 	elif _mode == "client" and _client_session != null and not _reconnect_pending:
 		_client_session.send_piano_note(payload)
+
+
+func pen_layers() -> Dictionary:
+	return _pen_layers.duplicate(true)
+
+
+func send_pen_layer(payload: Dictionary) -> void:
+	if _closed or _role != "active":
+		return
+	if _host_session != null:
+		_host_session.set_pen_layer(_local_player_id, payload)
+	elif _is_practice and _controller.can_use_match_widget(_local_player_id) and GameProtocol.valid_pen_layer(payload):
+		var seat: int = _controller.state.players[_local_player_id].seat_index
+		_receive_pen_layer({"player_id": str(_local_player_id), "seat_index": seat, "ink": payload.ink})
+	elif _client_session != null and not _reconnect_pending:
+		_client_session.send_pen_layer(payload)
+
+
+func _receive_pen_layer(payload: Dictionary) -> void:
+	var player_id := StringName(payload.player_id)
+	if payload.ink.is_empty():
+		_pen_layers.erase(player_id)
+	else:
+		_pen_layers[player_id] = payload.duplicate()
+	_record_replay_widget(payload, "pen")
+	pen_layer_changed.emit(payload)
 
 
 func poll() -> void:
@@ -569,11 +613,16 @@ func poll() -> void:
 			_publish_authority([])
 	elif _mode == "client" and _client_session != null:
 		_client_session.poll()
-		if _client_session != null and not _pending_view_update.is_empty() and not _reconnect_pending:
-			if _client_session.send_view_update(_pending_view_update) != ERR_BUSY:
-				_pending_view_update.clear()
+		_flush_match_view()
 	elif _transport != null:
 		_transport.poll()
+
+
+func _flush_match_view() -> void:
+	if _client_session == null or _pending_view_update.is_empty() or _reconnect_pending:
+		return
+	if _client_session.send_view_update(_pending_view_update) != ERR_BUSY:
+		_pending_view_update.clear()
 
 
 func close() -> void:
@@ -695,12 +744,14 @@ func _on_peer_connected(peer_id: String) -> void:
 				events_applied.emit(events.duplicate(true), sequence)
 		)
 		_client_session.snapshot_applied.connect(_on_client_snapshot)
+		_client_session.completed_replay_received.connect(_save_received_replay)
 		_client_session.spectator_views_received.connect(func(views: Dictionary):
 			if _role == "spectator":
 				spectator_views_received.emit(views)
 		)
 		_client_session.tomato_thrown.connect(tomato_thrown.emit)
 		_client_session.piano_note_changed.connect(piano_note_changed.emit)
+		_client_session.pen_layer_changed.connect(_receive_pen_layer)
 		_client_session.session_failed.connect(_fail)
 		if _reconnect_pending:
 			NetworkDiagnostics.log_event("client", "reconnect_data_channel_open")
@@ -744,6 +795,7 @@ func _create_authority(ids: Array) -> void:
 	state.players[HOST_PLAYER_ID].avatar_id = _local_avatar_id
 	state.config.match_started = false
 	_controller = MatchController.new(state)
+	_controller.round_end_checkpoint.connect(_record_replay_end_checkpoint)
 
 
 func _create_host_authority(first_peer_id: String = "") -> void:
@@ -759,8 +811,14 @@ func _create_host_authority(first_peer_id: String = "") -> void:
 		Callable(), Callable(self, "_decorate_network_snapshot")
 	)
 	_host_session.authoritative_state_changed.connect(_on_authoritative_state_changed)
+	_host_session.player_view_recorded.connect(func(id: String, view: Dictionary):
+		_replay.record_view(id, view, _now_msec())
+	)
+	_host_session.tomato_thrown.connect(_record_replay_widget.bind("tomato"))
+	_host_session.piano_note_changed.connect(_record_replay_widget.bind("piano"))
 	_host_session.tomato_thrown.connect(tomato_thrown.emit)
 	_host_session.piano_note_changed.connect(piano_note_changed.emit)
+	_host_session.pen_layer_changed.connect(_receive_pen_layer)
 	if not first_peer_id.is_empty():
 		var registration: Error = _host_session.register_peer(
 			first_peer_id, StringName(first_peer_id), GameTypes.RecipientRole.ACTIVE_PLAYER
@@ -782,6 +840,7 @@ func _create_host_authority(first_peer_id: String = "") -> void:
 
 
 func _on_authoritative_state_changed(events: Array) -> void:
+	_record_authoritative_replay(events)
 	_local_sequence += 1
 	var projected := DomainEvent.for_recipient(
 		events, _local_player_id, GameTypes.RecipientRole.ACTIVE_PLAYER
@@ -791,9 +850,67 @@ func _on_authoritative_state_changed(events: Array) -> void:
 	_emit_host_snapshot()
 
 
+func _record_authoritative_replay(events: Array) -> void:
+	if _controller == null or _replay_written:
+		return
+	var state: MatchState = _controller.state
+	# Completing End clears match_started before the final snapshot is published.
+	var completed := state.match_complete and events.any(func(event: Variant) -> bool:
+		return event is DomainEvent and event.kind == EventKinds.MATCH_ENDED
+	)
+	if not state.config.match_started and not completed:
+		return
+	var snapshot := _replay_snapshot(state)
+	var projected := DomainEvent.for_recipient(events, &"", GameTypes.RecipientRole.SPECTATOR, true)
+	_replay.record_state(snapshot, projected, _now_msec())
+	if not completed:
+		return
+	_replay_written = true
+	var archive := _replay.finish(str(_local_player_id))
+	_replay.reset()
+	if archive.is_empty():
+		return
+	var bytes := ReplayLibrary.encode(archive)
+	if bytes.is_empty():
+		return
+	_replay_library.save_match(bytes, str(_local_player_id), archive)
+	if _host_session != null:
+		_host_session.deliver_completed_replay(str(archive.header.id), bytes)
+
+
+func _record_replay_end_checkpoint(events: Array) -> void:
+	if _replay_written:
+		return
+	var snapshot := _replay_snapshot(_controller.state)
+	snapshot["phase"] = GameTypes.Phase.END
+	var projected := DomainEvent.for_recipient(events, &"", GameTypes.RecipientRole.SPECTATOR, true)
+	_replay.record_state(snapshot, projected, _now_msec())
+
+
+func _replay_snapshot(state: MatchState) -> Dictionary:
+	var snapshot := _decorate_snapshot(
+		SnapshotProjector.for_replay(state), &"", GameTypes.RecipientRole.SPECTATOR, false
+	)
+	# The recorder has its own playback clock. Match timers are never advanced by wall time.
+	for key: String in ["phase_started_msec", "phase_deadline_msec", "reaction_deadline_msec"]:
+		snapshot.erase(key)
+	return snapshot
+
+
+func _save_received_replay(bytes: PackedByteArray) -> void:
+	_replay_library.save_match(bytes, str(_local_player_id))
+
+
+func _record_replay_widget(event: Dictionary, kind: String) -> void:
+	if _mode == "host" and not _replay_written:
+		_replay.record_widget(kind, event, _now_msec())
+
+
 func _emit_host_snapshot() -> void:
 	if _controller == null:
 		return
+	if not _controller.state.config.match_started:
+		_pen_layers.clear()
 	var snapshot := SnapshotProjector.for_recipient(
 		_controller.state, _local_player_id, GameTypes.RecipientRole.ACTIVE_PLAYER
 	)
@@ -811,6 +928,8 @@ func _emit_host_snapshot() -> void:
 
 
 func _on_client_snapshot(snapshot: Dictionary, sequence: int) -> void:
+	if not bool(snapshot.get("match_started", false)):
+		_pen_layers.clear()
 	var rendered := snapshot.duplicate(true)
 	if not rendered.has("scoring_catalog") and rendered.get("lobby_settings") is Dictionary:
 		rendered["scoring_catalog"] = ScoringReference.catalog_from_config(rendered.lobby_settings)
@@ -883,7 +1002,7 @@ func _decorate_zetty(snapshot: Dictionary, recipient_id: StringName, recipient_r
 
 func _decorate_last_place_hint(snapshot: Dictionary, recipient_id: StringName) -> void:
 	if (
-		_mode != "host" or _is_practice or _bots.has(recipient_id)
+		_mode != "host" or _is_practice or recipient_id.is_empty() or _bots.has(recipient_id)
 		or str(recipient_id) != snapshot.get("private_player_id", "")
 		or int(snapshot.get("phase", -1)) != GameTypes.Phase.COMPLETE
 		or snapshot.get("end_reason", "") != "victory_target"

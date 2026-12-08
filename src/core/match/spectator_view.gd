@@ -27,14 +27,15 @@ static func from_player(state: MatchState, player_id: StringName, payload: Dicti
 	var abilities := {}
 	for ability in player.ability_hand:
 		abilities[str(ability.copy_id)] = ability
-	var focused := ""
+	var focus: AbilityState
 	var raw_focus: Variant = payload.get("focus", "")
 	if raw_focus is String or raw_focus is StringName:
-		var focus: AbilityState = abilities.get(str(raw_focus))
-		if focus != null and not player.abilities_disabled and focus.definition.allows_phase(state.phase):
-			focused = view_id(focus.copy_id)
+		focus = abilities.get(str(raw_focus))
+	if focus != null and (player.abilities_disabled or not focus.definition.allows_phase(state.phase)):
+		focus = null
 	var sort: Variant = payload.get("sort_context", -1)
-	return {
+	var targeting: bool = focus != null and payload.get("targeting") == true
+	var result := {
 		"round_number": state.round_number, "phase": state.phase,
 		"hand_order": _ids(payload.get("hand_order"), cards, 6),
 		"flipped": _ids(payload.get("flipped"), cards, 6),
@@ -43,9 +44,67 @@ static func from_player(state: MatchState, player_id: StringName, payload: Dicti
 		"mimics": selections(payload.get("mimics"), cards),
 		"sort_context": clampi(sort, -1, 2) if sort is int else -1,
 		"rank_ascending": payload.get("rank_ascending", true) == true,
-		"focus": focused,
-		"targeting": not focused.is_empty() and payload.get("targeting") == true,
+		"focus": view_id(focus.copy_id) if focus != null else "",
+		"targeting": targeting,
 	}
+	if payload.get("tray_open") is bool:
+		result["tray_open"] = payload.tray_open
+	if targeting:
+		var selection := _target_selection(state, player_id, focus, cards, payload.get("target_selection"))
+		if not selection.is_empty():
+			result["target_selection"] = selection
+	return result
+
+
+static func _target_selection(
+	state: MatchState, player_id: StringName, ability: AbilityState, cards: Dictionary, selection: Variant
+) -> Dictionary:
+	if not selection is Dictionary or not selection.get("step") is int or not selection.get("choices") is Dictionary:
+		return {}
+	var index: int = selection.step
+	var steps: Array = ability.definition.choice_schema.get("steps", [])
+	if index < 0 or index >= steps.size():
+		return {}
+	var choices := {}
+	for position in range(index + 1):
+		var step: Dictionary = steps[position]
+		var key := str(step.get("key", "step_%d" % position))
+		var values: Variant = selection.choices.get(key)
+		if not values is Array or values.is_empty():
+			continue
+		var count := clampi(int(step.get("count", step.get("max_count", 1))), 1, 6)
+		var selected: Array = []
+		match str(step.get("kind", "")):
+			"card", "full_card":
+				selected = _ids(values, cards, count)
+			"half_card":
+				for value in values.slice(0, count):
+					if not value is Dictionary or not value.get("card_id") is String or not value.get("half_index") is int:
+						continue
+					var card: FullCardState = cards.get(value.card_id)
+					var half: int = value.half_index
+					if card == null or half not in [0, 1] or (step.get("ordinary_only", false) and card.half_at(half).is_joker()):
+						continue
+					var target := {"card_id": view_id(card.card_id), "half_index": half}
+					if target not in selected:
+						selected.append(target)
+			"player":
+				var sabotage := ability.definition.timing == AbilityDefinition.Timing.SABOTAGE
+				for value in values.slice(0, count):
+					if not value is String:
+						continue
+					var target: PlayerState = state.players.get(StringName(value))
+					if target == null or not target.active or target.pending or target.spectator:
+						continue
+					if not sabotage or (target.player_id != player_id and target.connected):
+						selected.append(value)
+			"half_index", "suit":
+				for value in values.slice(0, count):
+					if value is int and value in step.get("eligible", []):
+						selected.append(value)
+		if not selected.is_empty():
+			choices[key] = selected
+	return {"step": index, "choices": choices}
 
 
 static func selections(entries: Variant, cards: Dictionary) -> Array:

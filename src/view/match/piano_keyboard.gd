@@ -9,7 +9,7 @@ const KEY_BED_UV := Rect2(108.0 / 1689.0, 94.0 / 434.0, 1468.0 / 1689.0, 340.0 /
 const BLACK_WIDTH := 0.62
 const BLACK_HEIGHT := 0.58
 const KEY_SHADER := preload("res://src/view/match/piano_key_highlight.gdshader")
-const PLAYER_COLORS := [Color("65cdff"), Color("ffc454"), Color("f58ccd"), Color("7ce9a4")]
+const PLAYER_COLORS := GameTypes.PLAYER_WIDGET_COLORS
 const DEFAULT_HIGHLIGHT := Color("c9a065")
 
 @export var keyboard_texture: Texture2D

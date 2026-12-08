@@ -1,6 +1,8 @@
 class_name MatchController
 extends RefCounted
 
+signal round_end_checkpoint(events: Array)
+
 const GameTypes = preload("res://src/core/common/game_types.gd")
 const CardFactory = preload("res://src/core/cards/card_factory.gd")
 const FullCardState = preload("res://src/core/cards/full_card_state.gd")
@@ -30,6 +32,7 @@ var _end_transaction_active := false
 var _queued_disconnects: Array[Dictionary] = []
 var _reconnect_token_provider: Callable
 var _phase_deadlines_enabled: bool
+var _main_two_skip_requested := false
 var end_transaction_probe: Callable
 var hosted_zetty_allowed: Callable
 
@@ -518,6 +521,8 @@ func _submit_main_two(command: GameCommand, now_msec: int, automatic: bool) -> C
 			player.ready = command.payload.ready or player.ability_hand.is_empty()
 			var ready_events: Array[DomainEvent] = []
 			var skip_review: bool = command.payload.ready and not automatic
+			if skip_review and command.payload.get("skip_review", false) == true and _all_active_ready():
+				_main_two_skip_requested = true
 			if _can_close_main_phase(now_msec, skip_review):
 				ready_events = _finish_main_two(now_msec)
 			return CommandResult.new(true, &"", ready_events)
@@ -609,6 +614,7 @@ func _play_public_ability(command: GameCommand, now_msec: int) -> CommandResult:
 				"provisional_score": target.provisional_score.final_score}, &"public"
 			))
 	_update_main_readiness()
+	_main_two_skip_requested = false
 	state.reaction_deadline_msec = now_msec + state.config.reaction_window_msec
 	if state.phase_deadline_msec >= 0:
 		state.reaction_deadline_msec = mini(state.reaction_deadline_msec, state.phase_deadline_msec)
@@ -633,6 +639,7 @@ func _finish_main_one(now_msec: int) -> Array[DomainEvent]:
 
 
 func _finish_main_two(now_msec: int) -> Array[DomainEvent]:
+	_main_two_skip_requested = false
 	for player_id in state.seat_order:
 		state.players[player_id].ready = false
 	return _begin_end(now_msec)
@@ -702,6 +709,8 @@ func _begin_end(now_msec: int) -> Array[DomainEvent]:
 	_queued_disconnects.clear()
 
 	if state.match_complete or _all_end_discards_complete():
+		# The next snapshot will already have entered Start or results.
+		round_end_checkpoint.emit(events)
 		events.append_array(_complete_end(now_msec))
 	else:
 		state.phase = GameTypes.Phase.END
@@ -1600,7 +1609,7 @@ func _update_main_readiness(reset_manual_ready: bool = true) -> void:
 func _can_close_main_phase(now_msec: int, skip_review: bool = false) -> bool:
 	if not _all_active_ready() or now_msec < state.reaction_deadline_msec:
 		return false
-	if state.phase != GameTypes.Phase.MAIN_2 or skip_review:
+	if state.phase != GameTypes.Phase.MAIN_2 or skip_review or _main_two_skip_requested:
 		return true
 	return now_msec >= state.phase_started_msec + _main_two_review_msec()
 
@@ -1610,12 +1619,14 @@ func _main_two_time_limit_msec() -> int:
 
 
 func _main_two_review_msec() -> int:
-	var revealed_seats := 0
+	var duration := 0
 	for player_id in state.seat_order:
 		var player: PlayerState = state.players[player_id]
-		if player.active and not player.pending and player.submission_revealed:
-			revealed_seats += 1
-	return revealed_seats * GameTypes.MAIN_2_REVIEW_MSEC_PER_PLAYER
+		if not player.active or player.pending or not player.submission_revealed:
+			continue
+		duration += (GameTypes.MAIN_2_PASS_REVIEW_MSEC if player.submitted_cards.is_empty()
+			else GameTypes.MAIN_2_REVIEW_MSEC_PER_PLAYER)
+	return duration
 
 
 func _all_active_ready() -> bool:

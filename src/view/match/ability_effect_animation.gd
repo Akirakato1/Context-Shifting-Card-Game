@@ -205,6 +205,10 @@ func _sabotage_cue(
 	return cue
 
 
+func is_presenting() -> bool:
+	return not _cue.is_empty()
+
+
 func _start_next() -> void:
 	_cue = _pending.pop_front()
 	_showing_after = false

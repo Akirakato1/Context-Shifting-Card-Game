@@ -53,11 +53,13 @@ enum Phase {
 }
 
 const MAIN_2_REVIEW_MSEC_PER_PLAYER := 3000
+const MAIN_2_PASS_REVIEW_MSEC := 650
 const TOMATO_FLIGHT_MIN_MSEC := 200
 const TOMATO_FLIGHT_MAX_MSEC := 800
 const TOMATO_FLIGHT_DEFAULT_MSEC := 700
 const PIANO_NOTE_MIN := 48
 const PIANO_NOTE_MAX := 72
+const PLAYER_WIDGET_COLORS := [Color("65cdff"), Color("ffc454"), Color("f58ccd"), Color("7ce9a4")]
 const AVATAR_IDS := [
 	"avatar_1", "avatar_2", "avatar_3", "avatar_4", "avatar_5", "avatar_6",
 	"avatar_8", "avatar_9", "avatar_10", "avatar_11", "avatar_12", "avatar_13", "avatar_14",

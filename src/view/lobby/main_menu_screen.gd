@@ -9,6 +9,7 @@ signal practice_requested
 signal tutorial_requested
 
 const MatchButtonArt := preload("res://src/view/match/match_button_art.gd")
+const MenuButtonFeedback := preload("res://src/view/common/menu_button_feedback.gd")
 const AvatarCatalog := preload("res://src/view/common/avatar_catalog.gd")
 const GameTypes := preload("res://src/core/common/game_types.gd")
 const SLIDE_HOLD_SECONDS := 7.0
@@ -48,7 +49,7 @@ func _ready() -> void:
 	_start_slideshow()
 	_build_avatar_picker()
 	for button: Button in $Content.find_children("*", "Button", true, false):
-		MatchButtonArt.skin(button, MatchButtonArt.ACTION)
+		MenuButtonFeedback.skin(button, MatchButtonArt.ACTION)
 	if _role_input.item_count == 0:
 		_role_input.add_item("Active player", 0)
 		_role_input.add_item("Spectator", 1)
@@ -56,6 +57,8 @@ func _ready() -> void:
 	$Content/JoinLobbyButton.pressed.connect(func(): screen_requested.emit(&"join_lobby"))
 	$Content/PracticeButton.pressed.connect(func(): practice_requested.emit())
 	$Content/TutorialButton.pressed.connect(func(): tutorial_requested.emit())
+	$Content/ReplayButtons/MatchHistory.pressed.connect(func(): screen_requested.emit(&"match_history"))
+	$Content/ReplayButtons/Highlights.pressed.connect(func(): screen_requested.emit(&"highlights"))
 	$Content/SettingsButton.pressed.connect(func(): settings_requested.emit())
 	$Content/QuitButton.pressed.connect(func(): get_tree().quit())
 	_back.pressed.connect(func(): screen_requested.emit(&"menu"))
@@ -130,7 +133,7 @@ func set_page(page: StringName, name_prefill: String = "", avatar_prefill: Strin
 		_title.text = "Join Lobby"
 	for button in [
 		$Content/CreateLobbyButton, $Content/JoinLobbyButton, $Content/PracticeButton,
-		$Content/TutorialButton, $Content/SettingsButton, $Content/QuitButton,
+		$Content/TutorialButton, $Content/ReplayButtons, $Content/SettingsButton, $Content/QuitButton,
 	]:
 		button.visible = main
 	_name_label.visible = not main

@@ -6,6 +6,7 @@ signal return_to_lobby_requested(payload: Dictionary)
 signal menu_requested
 
 const MatchButtonArt := preload("res://src/view/match/match_button_art.gd")
+const MenuFeedback := preload("res://src/view/common/menu_button_feedback.gd")
 const GameTypes := preload("res://src/core/common/game_types.gd")
 const GameplayPreferences := preload("res://src/view/app/gameplay_preferences.gd")
 const SUMMARY_HALF_WIDTH := 540.0
@@ -34,7 +35,7 @@ var gameplay_preferences: GameplayPreferences
 
 func _ready() -> void:
 	for button: Button in [_menu, _lobby, _rematch]:
-		MatchButtonArt.skin(button, MatchButtonArt.ACTION)
+		MenuFeedback.skin(button, MatchButtonArt.ACTION)
 	resized.connect(_position_summary)
 
 

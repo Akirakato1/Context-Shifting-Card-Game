@@ -50,6 +50,30 @@ func test_main_two_allows_only_hand_shape_effects_and_does_not_reclassify() -> v
 	assert_true(state.phase == GameTypes.Phase.END or state.phase == GameTypes.Phase.START)
 
 
+func test_continue_during_review_waits_for_the_actual_ability_response_window() -> void:
+	var state := _main_two_state(151)
+	var one: PlayerState = state.players[&"one"]
+	var two: PlayerState = state.players[&"two"]
+	one.submission_revealed = true
+	two.submission_revealed = true
+	while one.ability_hand.size() > 1:
+		state.ability_deck.discard(one.ability_hand.pop_back())
+	while not two.ability_hand.is_empty():
+		state.ability_deck.discard(two.ability_hand.pop_back())
+	_set_ability(state, &"one", 0, _ability(&"buff", AbilityDefinition.Timing.HAND_SHAPE, &"factor_modifier"))
+	var controller := MatchController.new(state)
+	controller.tick(0)
+	assert_true(controller.submit(_play(&"buff", &"one", one.ability_hand[0].copy_id, &"one"), 100).accepted)
+	var result := controller.submit(GameCommand.new(&"continue", &"two", CommandKinds.SET_READY,
+		{"ready": true, "skip_review": true}), 101)
+	assert_true(result.accepted)
+	assert_eq(state.phase, GameTypes.Phase.MAIN_2)
+	controller.tick(1099)
+	assert_eq(state.phase, GameTypes.Phase.MAIN_2)
+	controller.tick(1100)
+	assert_ne(state.phase, GameTypes.Phase.MAIN_2)
+
+
 func test_end_rounds_once_cleans_played_cards_preserves_kept_overrides_and_ticks_fields() -> void:
 	var state := _main_two_state(52)
 	var played = state.players[&"one"].submitted_cards[0]

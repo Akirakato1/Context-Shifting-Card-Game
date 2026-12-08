@@ -20,6 +20,12 @@
 - Extract the ZIP into a new folder on a clean Windows x64 machine and launch `Zeitklus.exe`.
 - Expect an unsigned-app warning until a signing certificate is added. Allow the Windows Firewall prompt for the host on private networks; do not require public-network access for local testing.
 
+## Replay and highlights smoke test
+
+- Complete a match and open it from Match History. Switch seats, play a round, and check that private hands stay private during live play.
+- For MP4 capture and merging on Windows or macOS, install FFmpeg with H.264 encoding on PATH or set `ZEITKLUS_FFMPEG` to its executable. Export a round, open it in Highlights, then merge two clips in reverse order and play back the result.
+- On Web, verify playback and local history. MP4 capture and merging use the desktop build.
+
 ## Multiplayer smoke test
 
 - Set `shift/network/signaling_url` in `project.godot` before export. For temporary local testing, `SHIFT_SIGNALING_URL` overrides the project URL at runtime.

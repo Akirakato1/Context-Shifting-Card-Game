@@ -128,6 +128,24 @@ theme_override_font_sizes/font_size = 24
 accessibility_description = "Learn the controls and rules in a guided match against Mika"
 text = "Tutorial"
 
+[node name="ReplayButtons" type="HBoxContainer" parent="Content"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="MatchHistory" type="Button" parent="Content/ReplayButtons"]
+custom_minimum_size = Vector2(0, 56)
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_font_sizes/font_size = 24
+text = "Match History"
+
+[node name="Highlights" type="Button" parent="Content/ReplayButtons"]
+custom_minimum_size = Vector2(0, 56)
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_font_sizes/font_size = 24
+text = "Highlights"
+
 [node name="SettingsButton" type="Button" parent="Content"]
 custom_minimum_size = Vector2(0, 56)
 layout_mode = 2

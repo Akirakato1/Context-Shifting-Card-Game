@@ -581,6 +581,28 @@ func test_round_reveal_showcases_the_full_named_hand_for_each_player() -> void:
 	await _unmount(table)
 
 
+func test_round_reveal_moves_from_a_pass_to_the_next_hand_without_a_score_count() -> void:
+	var table = await _mount_match()
+	if table == null:
+		return
+	var model := _active_player_model()
+	model.phase = GameTypes.Phase.MAIN_2
+	model.players[0]["revealed_submission"] = {"cards": []}
+	model.players[1]["revealed_submission"] = {
+		"cards": [_revealed_card("showcase", 2, 9, 1, 0, 4, 2, 1)],
+		"normal_category": "full_house", "provisional_score": 63,
+	}
+	table.render(model)
+	var reveal = table.get_node("RoundReveal")
+	var title: Label = reveal.get_node("Content/HandName")
+	assert_eq(title.text, "")
+	var timeline: Tween = reveal._sequence
+	timeline.pause()
+	timeline.custom_step(0.70)
+	assert_eq(title.text, "Full House")
+	await _unmount(table)
+
+
 func test_round_reveal_powers_up_at_every_hundred_and_resets_for_the_next_hand() -> void:
 	var table = await _mount_match()
 	if table == null:

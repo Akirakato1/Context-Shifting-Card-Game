@@ -59,9 +59,9 @@ func test_empty_main_two_trays_allow_the_reveal_to_play_before_scoring() -> void
 	assert_eq(state.phase, GameTypes.Phase.MAIN_2)
 	assert_true(state.players[&"one"].ready)
 	assert_true(state.players[&"two"].ready)
-	assert_true(controller.tick(6099).is_empty())
+	assert_true(controller.tick(1399).is_empty())
 	assert_eq(state.phase, GameTypes.Phase.MAIN_2)
-	assert_true(_first_event(controller.tick(6100), EventKinds.ROUND_FINALIZED) != null)
+	assert_true(_first_event(controller.tick(1400), EventKinds.ROUND_FINALIZED) != null)
 
 
 func test_main_two_manual_ready_can_finalize_during_the_reveal() -> void:

@@ -2,8 +2,10 @@ class_name HostNetworkSession
 extends RefCounted
 
 signal authoritative_state_changed(events: Array)
+signal player_view_recorded(player_id: String, view: Dictionary)
 signal tomato_thrown(payload: Dictionary)
 signal piano_note_changed(payload: Dictionary)
+signal pen_layer_changed(payload: Dictionary)
 
 const GameTypes = preload("res://src/core/common/game_types.gd")
 const GameCommand = preload("res://src/core/commands/game_command.gd")
@@ -15,6 +17,8 @@ const SnapshotProjector = preload("res://src/core/match/snapshot_projector.gd")
 const PeerTransport = preload("res://src/network/peer_transport.gd")
 const NetworkDiagnostics = preload("res://src/network/network_diagnostics.gd")
 const SpectatorView := preload("res://src/core/match/spectator_view.gd")
+const TableInk := preload("res://src/core/match/table_ink.gd")
+const ReplayTransfer := preload("res://src/network/replay_transfer.gd")
 
 const MAX_QUEUED_MESSAGES := 32
 const DEFAULT_HEARTBEAT_INTERVAL_MSEC := 2000
@@ -46,6 +50,12 @@ var _piano_notes: Dictionary[StringName, int] = {}
 var _last_piano_press: Dictionary[StringName, int] = {}
 var _pending_piano_presses: Dictionary[StringName, int] = {}
 var _queued_piano_notes: Dictionary[String, Dictionary] = {}
+var _pen_layers: Dictionary[StringName, Dictionary] = {}
+var _last_pen_update: Dictionary[StringName, int] = {}
+var _pending_pen_layers: Dictionary[StringName, String] = {}
+var _queued_pen_layers: Dictionary[String, Dictionary] = {}
+var _replay_uploads: Dictionary = {}
+var _next_replay_send_msec := 0
 
 
 func _init(
@@ -105,6 +115,8 @@ func register_peer(peer_id: String, player_id: StringName, role: int) -> Error:
 		for source_id: StringName in _piano_notes:
 			notes[source_id] = _piano_note_bytes(source_id, _piano_notes[source_id], true)
 		_queued_piano_notes[peer_id] = notes
+	if not _pen_layers.is_empty():
+		_queued_pen_layers[peer_id] = _pen_layers.duplicate()
 	return OK
 
 
@@ -185,10 +197,13 @@ func unregister_peer(peer_id: String) -> void:
 	_outbound_queues.erase(peer_id)
 	_queued_views.erase(peer_id)
 	_queued_piano_notes.erase(peer_id)
+	_queued_pen_layers.erase(peer_id)
 	if not registration.is_empty():
 		_pending_piano_presses.erase(registration.player_id)
 		_release_piano_note(registration.player_id)
 		_last_piano_press.erase(registration.player_id)
+		_pending_pen_layers.erase(registration.player_id)
+		_last_pen_update.erase(registration.player_id)
 
 
 func publish_events(events: Array) -> void:
@@ -216,6 +231,19 @@ func publish_events(events: Array) -> void:
 
 
 func publish_state_change(events: Array = []) -> void:
+	if not _controller.state.config.match_started:
+		_pen_layers.clear()
+		_pending_pen_layers.clear()
+		_last_pen_update.clear()
+		_queued_pen_layers.clear()
+	else:
+		for player_id: StringName in _pen_layers.keys():
+			var player: PlayerState = _controller.state.players.get(player_id)
+			if player == null or not player.active:
+				var saved: Dictionary = _pen_layers[player_id]
+				_pen_layers.erase(player_id)
+				_last_pen_update.erase(player_id)
+				_broadcast_pen_layer({"player_id": str(player_id), "seat_index": saved.seat_index, "ink": ""})
 	for player_id: StringName in _pending_piano_presses.keys():
 		if not _controller.can_use_match_widget(player_id):
 			_pending_piano_presses.erase(player_id)
@@ -312,6 +340,66 @@ func _flush_piano_notes() -> void:
 			_queued_piano_notes.erase(peer_id)
 
 
+func set_pen_layer(player_id: StringName, payload: Dictionary) -> void:
+	var ink: Variant = payload.get("ink")
+	if (
+		payload.size() != 1 or not ink is String or ink.length() > TableInk.MAX_ENCODED_SIZE
+		or not _controller.can_use_match_widget(player_id)
+	):
+		return
+	_pending_pen_layers[player_id] = ink
+	_publish_pending_pen_layer(player_id, _now_msec())
+
+
+func _publish_pending_pen_layer(player_id: StringName, now_msec: int) -> void:
+	if now_msec - int(_last_pen_update.get(player_id, -TableInk.UPDATE_INTERVAL_MSEC)) < TableInk.UPDATE_INTERVAL_MSEC:
+		return
+	var ink: String = _pending_pen_layers[player_id]
+	_pending_pen_layers.erase(player_id)
+	_last_pen_update[player_id] = now_msec
+	if not _controller.can_use_match_widget(player_id) or not TableInk.valid_encoding(ink):
+		return
+	var previous: Dictionary = _pen_layers.get(player_id, {})
+	if previous.get("ink", "") == ink:
+		return
+	var seat: int = _controller.state.players[player_id].seat_index
+	var payload := {"player_id": str(player_id), "seat_index": seat, "ink": ink}
+	if ink.is_empty():
+		_pen_layers.erase(player_id)
+	else:
+		_pen_layers[player_id] = payload
+	_broadcast_pen_layer(payload)
+
+
+func _broadcast_pen_layer(payload: Dictionary) -> void:
+	var player_id := StringName(payload.player_id)
+	for peer_id: String in _peers:
+		var layers: Dictionary = _queued_pen_layers.get(peer_id, {})
+		if _peers[peer_id].player_id == player_id:
+			# A sender already sees its local drawing. Keep only join/reconnect sync.
+			if layers.has(player_id):
+				layers[player_id] = payload
+			continue
+		layers[player_id] = payload
+		_queued_pen_layers[peer_id] = layers
+	pen_layer_changed.emit(payload)
+
+
+func _flush_pen_layers() -> void:
+	for peer_id: String in _queued_pen_layers.keys():
+		if not _outbound_queues[peer_id].is_empty():
+			continue
+		var layers: Dictionary = _queued_pen_layers[peer_id]
+		if not layers.is_empty():
+			# Reserve most of each browser receive window for authoritative match traffic.
+			var player_id: StringName = layers.keys()[0]
+			var bytes := GameProtocol.encode(_envelope("view_update", {"views": {}, "pen_layer_changed": layers[player_id]}))
+			if _transport.send(peer_id, bytes) != ERR_BUSY:
+				layers.erase(player_id)
+		if layers.is_empty():
+			_queued_pen_layers.erase(peer_id)
+
+
 func send_snapshot(peer_id: String) -> Error:
 	if not _peers.has(peer_id):
 		return ERR_DOES_NOT_EXIST
@@ -360,6 +448,35 @@ func _omit_acknowledged_catalogs(snapshot: Dictionary, registration: Dictionary)
 		settings.erase("context_definitions")
 
 
+func deliver_completed_replay(id: String, bytes: PackedByteArray) -> void:
+	if not _controller.state.match_complete or bytes.is_empty() or bytes.size() > ReplayTransfer.MAX_BYTES:
+		return
+	for peer_id: String in _peers:
+		_replay_uploads[peer_id] = {"id": id, "data": bytes, "offset": 0}
+	_send_replay_chunks(_now_msec())
+
+
+func _send_replay_chunks(now: int) -> void:
+	if _replay_uploads.is_empty() or now < _next_replay_send_msec:
+		return
+	_next_replay_send_msec = now + ReplayTransfer.SEND_INTERVAL_MSEC
+	for peer_id: String in _replay_uploads.keys():
+		if not _peers.has(peer_id):
+			_replay_uploads.erase(peer_id)
+			continue
+		if not _outbound_queues.get(peer_id, []).is_empty():
+			continue
+		var upload: Dictionary = _replay_uploads[peer_id]
+		var chunk := ReplayTransfer.chunk(upload.id, upload.data, upload.offset)
+		var packet := GameProtocol.encode(_envelope("view_update", {"replay_chunk": chunk}))
+		var result := _transport.send(peer_id, packet)
+		if result == ERR_BUSY:
+			continue
+		upload.offset += ReplayTransfer.CHUNK_BYTES
+		if result != OK or upload.offset >= upload.data.size():
+			_replay_uploads.erase(peer_id)
+
+
 func update_player_view(player_id: StringName, payload: Dictionary) -> void:
 	var view := SpectatorView.from_player(_controller.state, player_id, payload)
 	if view.is_empty():
@@ -372,6 +489,7 @@ func update_player_view(player_id: StringName, payload: Dictionary) -> void:
 	_view_revision += 1
 	view["revision"] = _view_revision
 	_live_views[key] = view
+	player_view_recorded.emit(key, view)
 	for peer_id: String in _peers.keys():
 		var registration: Dictionary = _peers[peer_id]
 		if registration.role == GameTypes.RecipientRole.SPECTATOR and SpectatorView.can_watch(
@@ -445,7 +563,11 @@ func poll() -> void:
 		else:
 			_pending_piano_presses.erase(player_id)
 	_flush_piano_notes()
+	for player_id: StringName in _pending_pen_layers.keys():
+		_publish_pending_pen_layer(player_id, now_msec)
+	_flush_pen_layers()
 	_flush_view_updates()
+	_send_replay_chunks(now_msec)
 
 
 func close() -> void:
@@ -461,6 +583,10 @@ func close() -> void:
 	_last_piano_press.clear()
 	_pending_piano_presses.clear()
 	_queued_piano_notes.clear()
+	_pen_layers.clear()
+	_last_pen_update.clear()
+	_pending_pen_layers.clear()
+	_queued_pen_layers.clear()
 
 
 func _on_message_received(peer_id: String, bytes: PackedByteArray) -> void:
@@ -520,6 +646,12 @@ func _on_message_received(peer_id: String, bytes: PackedByteArray) -> void:
 				and bytes.size() <= GameProtocol.MAX_PIANO_BYTES
 			):
 				set_piano_note(player_id, view_update["piano_note"])
+		elif view_update.has("pen_layer") or view_update.has("pen_layer_changed"):
+			if (
+				view_update.size() == 1 and view_update.get("pen_layer") is Dictionary
+				and bytes.size() <= GameProtocol.MAX_PEN_BYTES
+			):
+				set_pen_layer(player_id, view_update["pen_layer"])
 		elif bytes.size() <= 8192:
 			update_player_view(player_id, view_update)
 		return

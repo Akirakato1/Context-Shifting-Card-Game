@@ -92,19 +92,22 @@ func solve_candidates(work_budget := 0) -> Array[Dictionary]:
 
 
 ## Computes one best guaranteed plan and the final faces for the Practice companion.
-func solve_best_candidate() -> Dictionary:
+func solve_best_candidate(include_checkpoints := false) -> Dictionary:
 	_best_only = true
 	var plans := solve_candidates()
 	if plans.is_empty() or _stop_status() == Stop.DISCARD_CANDIDATES:
 		return {}
 	var plan: Dictionary = plans[0]
 	var hand := _hand.duplicate()
+	var checkpoints: Array[Dictionary] = []
 	for play: Dictionary in plan.hand_play:
 		for ability in _manipulations:
 			if ability.copy_id == play.copy_id:
 				hand = _copy_targets(hand, play.choices)
 				ManipulationResolver.apply_joker_choices(hand, play.get("joker_choices", []))
 				ManipulationResolver.apply(ability.definition, hand, play.choices, null, _context_direction)
+				if include_checkpoints:
+					checkpoints.append(hand_signature(hand))
 				break
 	var result := SubmissionEvaluator.evaluate(
 		hand, plan.submission, _active_context, _normal_definitions, _context_definitions, _modifiers, _fields
@@ -113,7 +116,36 @@ func solve_best_candidate() -> Dictionary:
 		plan["faces"] = result.resolved_cards
 		plan["hand_type"] = str(result.normal_result.category_id)
 		plan["context_type"] = str(result.context_result.category_id)
+	if include_checkpoints:
+		plan["hand_checkpoints"] = checkpoints
+		if result.is_valid:
+			plan["submission_checkpoint"] = _submission_checkpoint(hand, plan.submission)
 	return plan
+
+
+func _submission_checkpoint(hand: Array[FullCardState], submission: Array) -> Dictionary:
+	var card_ids: Array = []
+	var choices: Array = []
+	for selection: Dictionary in submission:
+		if selection.joker_choices.is_empty():
+			continue
+		card_ids.append(selection.card_id)
+		for choice: Dictionary in selection.joker_choices:
+			var identified := choice.duplicate()
+			identified["card_id"] = selection.card_id
+			choices.append(identified)
+	if choices.is_empty():
+		return {}
+	var staged_hand := _copy_targets(hand, {"cards": card_ids})
+	ManipulationResolver.apply_joker_choices(staged_hand, choices)
+	return hand_signature(staged_hand)
+
+
+static func hand_signature(hand: Array[FullCardState]) -> Dictionary:
+	var signature := {}
+	for card: FullCardState in hand:
+		signature[card.card_id] = card.face_snapshot()
+	return signature
 
 
 ## At a phase deadline the caller can keep the plans that were scored before cancellation.

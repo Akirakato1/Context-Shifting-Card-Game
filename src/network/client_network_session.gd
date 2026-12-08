@@ -7,14 +7,17 @@ signal snapshot_applied(snapshot: Dictionary, sequence: int)
 signal snapshot_resync_requested(expected_sequence: int, received_sequence: int)
 signal session_failed(reason: String)
 signal spectator_views_received(views: Dictionary)
+signal completed_replay_received(archive: PackedByteArray)
 signal tomato_thrown(payload: Dictionary)
 signal piano_note_changed(payload: Dictionary)
+signal pen_layer_changed(payload: Dictionary)
 
 const GameProtocol = preload("res://src/network/game_protocol.gd")
 const PeerTransport = preload("res://src/network/peer_transport.gd")
 const ReconnectStore = preload("res://src/network/reconnect_store.gd")
 const CommandKinds = preload("res://src/core/commands/command_kinds.gd")
 const NetworkDiagnostics = preload("res://src/network/network_diagnostics.gd")
+const ReplayTransfer := preload("res://src/network/replay_transfer.gd")
 
 const MAX_BUFFERED_BATCHES := 8
 const MAX_SEQUENCE_GAP := 8
@@ -40,7 +43,10 @@ var _last_host_message_msec: int
 var _next_message_id := 1
 var _failed := false
 var _desired_piano_note := -1
+var _replay_transfer := ReplayTransfer.new()
+var _expecting_completed_replay := false
 var _sent_piano_note := -1
+var _pending_pen_layer: Dictionary = {}
 
 
 func _init(
@@ -149,6 +155,24 @@ func _flush_piano_note() -> Error:
 	return error
 
 
+func send_pen_layer(payload: Dictionary) -> Error:
+	if _failed:
+		return ERR_CONNECTION_ERROR
+	if not GameProtocol.valid_pen_layer(payload):
+		return ERR_INVALID_DATA
+	_pending_pen_layer = payload.duplicate()
+	return _flush_pen_layer()
+
+
+func _flush_pen_layer() -> Error:
+	if _pending_pen_layer.is_empty():
+		return OK
+	var result := send_view_update({"pen_layer": _pending_pen_layer})
+	if result != ERR_BUSY:
+		_pending_pen_layer.clear()
+	return result
+
+
 func poll() -> void:
 	_transport.poll()
 	if not _failed and _now_msec() - _last_host_message_msec > _heartbeat_timeout_msec:
@@ -156,6 +180,7 @@ func poll() -> void:
 		_fail("host_lost")
 	if not _failed:
 		_flush_piano_note()
+		_flush_pen_layer()
 
 
 func close() -> void:
@@ -188,6 +213,17 @@ func _on_message_received(peer_id: String, bytes: PackedByteArray) -> void:
 			_handle_snapshot(envelope["payload"])
 		"view_update":
 			var view_update: Dictionary = envelope["payload"]
+			if view_update.has("replay_chunk"):
+				if (
+					view_update.size() == 1 and view_update.replay_chunk is Dictionary
+					and bytes.size() <= ReplayTransfer.PACKET_BYTES_LIMIT
+					and _expecting_completed_replay
+				):
+					var archive := _replay_transfer.accept(view_update.replay_chunk)
+					if not archive.is_empty():
+						_expecting_completed_replay = false
+						completed_replay_received.emit(archive)
+				return
 			if view_update.has("tomato_throw") or view_update.has("tomato_thrown"):
 				if (
 					view_update.size() == 2 and view_update.get("tomato_thrown") is Dictionary
@@ -203,6 +239,14 @@ func _on_message_received(peer_id: String, bytes: PackedByteArray) -> void:
 					and bytes.size() <= GameProtocol.MAX_PIANO_BYTES
 				):
 					piano_note_changed.emit(event)
+				return
+			if view_update.has("pen_layer_changed"):
+				var layer: Variant = view_update.get("pen_layer_changed")
+				if (
+					view_update.size() == 2 and view_update.get("views") == {} and bytes.size() <= GameProtocol.MAX_PEN_BYTES
+					and layer is Dictionary and GameProtocol.valid_pen_layer(layer, true)
+				):
+					pen_layer_changed.emit(layer)
 				return
 			var views: Variant = view_update.get("views", {})
 			if latest_snapshot.has("spectator_views") and views is Dictionary:
@@ -263,6 +307,8 @@ func _handle_snapshot(payload: Dictionary) -> void:
 	if not _restore_snapshot_catalogs(snapshot):
 		_fail("malformed_snapshot")
 		return
+	if bool(snapshot.get("match_complete", false)) and not bool(latest_snapshot.get("match_complete", false)):
+		_expecting_completed_replay = true
 	latest_snapshot = snapshot
 	expected_sequence = int(payload["sequence"]) + 1
 	_buffered_batches.clear()

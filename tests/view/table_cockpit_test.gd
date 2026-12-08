@@ -38,6 +38,38 @@ func test_practice_companion_shows_progress_then_the_hand_and_play_sequence() ->
 	await Engine.get_main_loop().process_frame
 
 
+func test_zetty_shows_only_the_remaining_local_steps() -> void:
+	var model := _hand_drag_model()
+	model["is_practice"] = true
+	model["private_abilities"] = [{"copy_id": "imprint", "ability_id": "suit_imprint", "legal": true}]
+	model["ability_catalog"] = AbilityCatalog.public_catalog(AbilityCatalog.provisional_deck_recipe())
+	model["practice_hint"] = {"status": "ready", "plan": {
+		"pending_manipulation": "imprint",
+		"hand_play": [{"copy_id": "imprint", "choices": {"cards": [&"c"], "suit": [0]}}],
+		"faces": [{"card_id": "c", "selected_half_index": 0}],
+	}}
+	var table := _open_hand_drag_table(model)
+	var ask := table.get_node("PracticeCompanion/Ask") as Button
+	var body := table.get_node("PracticeCompanion/Bubble/Content/Body") as RichTextLabel
+	ask.pressed.emit()
+	ask.pressed.emit()
+	assert_true(body.get_parsed_text().begins_with("1. Select cards [3]."))
+	assert_false(body.get_parsed_text().contains("Play Suit Imprint"))
+	model.practice_hint.plan.hand_play = []
+	model.practice_hint.plan.pending_manipulation = ""
+	table.render(model)
+
+	var controls := table.get_node("PhaseControls") as PhaseControls
+	controls.click_card(&"a")
+	controls.click_card(&"c")
+	assert_true(body.get_parsed_text().contains("Unstage cards [1]."))
+	assert_false(body.get_parsed_text().contains("Select cards [3] to stage"))
+	controls.click_card(&"a")
+	assert_eq(body.get_parsed_text(), "1. Press Submit Hand.")
+	table.queue_free()
+	await Engine.get_main_loop().process_frame
+
+
 func test_zetty_flips_a_joker_down_before_assigning_its_inactive_context() -> void:
 	var model := _hand_drag_model()
 	model.active_contexts = [0]
@@ -60,6 +92,10 @@ func test_zetty_flips_a_joker_down_before_assigning_its_inactive_context() -> vo
 	assert_true(sequence.contains("1. Flip card [1]."))
 	assert_true(sequence.contains("2. Set the Joker on the bottom half of card [1]"))
 	assert_true(sequence.contains("3. Select cards [1] to stage"))
+	var controls := table.get_node("PhaseControls") as PhaseControls
+	controls.right_click_card(&"a")
+	controls.set_joker_choice(&"a", 0, GameTypes.Context.FALL, GameTypes.Suit.MOUNTAIN, 0)
+	assert_false(body.get_parsed_text().contains("Set the Joker"))
 	table.queue_free()
 	await Engine.get_main_loop().process_frame
 

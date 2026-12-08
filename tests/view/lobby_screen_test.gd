@@ -4,6 +4,49 @@ const MAIN_MENU_PATH := "res://src/view/lobby/main_menu_screen.tscn"
 const LOBBY_PATH := "res://src/view/lobby/lobby_screen.tscn"
 
 
+func test_menu_actions_and_lobby_footer_give_hover_and_hold_feedback() -> void:
+	var menu = await _mount(MAIN_MENU_PATH)
+	var lobby = await _mount(LOBBY_PATH)
+	lobby.render(_lobby_model(false, false, 2, 0))
+	var start: Button = lobby.get_node("Layout/Footer/StartButton")
+	for button: Button in [
+		menu.get_node("Content/CreateLobbyButton"), menu.get_node("CreditsButton"),
+		lobby.get_node("Layout/Footer/LeaveButton"), lobby.get_node("Layout/Footer/SettingsButton"),
+		lobby.get_node("Layout/Footer/ReadyButton"),
+	]:
+		_assert_button_feedback(button)
+	lobby.render(_lobby_model(true, false, 2, 0))
+	_assert_button_feedback(start)
+	var sounds: Node = Engine.get_main_loop().root.get_node_or_null("MenuButtonSounds")
+	assert_true(sounds != null, "Navigation audio survives changing screens")
+	if sounds != null:
+		for cue in ["Hover", "Click"]:
+			var player := sounds.get_node_or_null(cue) as AudioStreamPlayer
+			assert_true(player != null and player.stream != null, "Navigation has a %s sound" % cue)
+			if player != null:
+				assert_eq(player.bus, &"Sound Effects")
+
+	start.disabled = true
+	var resting_tint := start.self_modulate
+	start.button_down.emit()
+	assert_eq(start.self_modulate, resting_tint, "Disabled actions keep their idle tint")
+	await _unmount(lobby)
+	await _unmount(menu)
+
+
+func _assert_button_feedback(button: Button) -> void:
+	var idle_style := button.get_theme_stylebox("normal") as StyleBoxTexture
+	var hover_style := button.get_theme_stylebox("hover") as StyleBoxTexture
+	assert_true(idle_style != null and hover_style != null and hover_style.modulate_color.r > idle_style.modulate_color.r,
+		"%s brightens on hover" % button.name)
+	button.mouse_entered.emit()
+	var resting_tint := button.self_modulate
+	button.button_down.emit()
+	assert_true(button.self_modulate.r < resting_tint.r, "%s dims while held" % button.name)
+	button.button_up.emit()
+	assert_eq(button.self_modulate, resting_tint, "%s restores after release" % button.name)
+
+
 func test_menu_slideshow_crossfades_through_all_three_contexts_and_loops() -> void:
 	var menu = await _mount(MAIN_MENU_PATH)
 	if menu == null:

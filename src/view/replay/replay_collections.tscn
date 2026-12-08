@@ -1,0 +1,151 @@
+[gd_scene load_steps=5 format=3]
+
+[ext_resource type="Script" path="res://src/view/replay/replay_collections.gd" id="1_script"]
+[ext_resource type="Theme" path="res://themes/placeholder_theme.tres" id="2_theme"]
+[ext_resource type="Texture2D" path="res://assets/artwork/background/background_rise.png" id="3_backdrop"]
+[ext_resource type="StyleBox" path="res://themes/shift_panel.tres" id="4_panel"]
+
+[node name="ReplayCollections" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+theme = ExtResource("2_theme")
+script = ExtResource("1_script")
+
+[node name="Backdrop" type="TextureRect" parent="."]
+modulate = Color(0.62, 0.67, 0.76, 1)
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+texture = ExtResource("3_backdrop")
+expand_mode = 1
+stretch_mode = 6
+
+[node name="Surface" type="PanelContainer" parent="."]
+layout_mode = 1
+anchor_left = 0.09
+anchor_top = 0.08
+anchor_right = 0.91
+anchor_bottom = 0.92
+theme_override_styles/panel = ExtResource("4_panel")
+
+[node name="Margin" type="MarginContainer" parent="Surface"]
+layout_mode = 2
+theme_override_constants/margin_left = 36
+theme_override_constants/margin_top = 28
+theme_override_constants/margin_right = 36
+theme_override_constants/margin_bottom = 28
+
+[node name="Layout" type="VBoxContainer" parent="Surface/Margin"]
+layout_mode = 2
+theme_override_constants/separation = 16
+
+[node name="Header" type="HBoxContainer" parent="Surface/Margin/Layout"]
+layout_mode = 2
+theme_override_constants/separation = 14
+
+[node name="Title" type="Label" parent="Surface/Margin/Layout/Header"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_colors/font_color = Color(1, 0.84, 0.54, 1)
+theme_override_font_sizes/font_size = 46
+text = "Match History"
+
+[node name="Favorites" type="CheckButton" parent="Surface/Margin/Layout/Header"]
+custom_minimum_size = Vector2(188, 44)
+layout_mode = 2
+size_flags_vertical = 4
+theme_override_font_sizes/font_size = 22
+text = "Favorites only"
+
+[node name="Merge" type="Button" parent="Surface/Margin/Layout/Header"]
+visible = false
+custom_minimum_size = Vector2(186, 44)
+layout_mode = 2
+size_flags_vertical = 4
+theme_override_font_sizes/font_size = 22
+text = "Merge Clips"
+
+[node name="Count" type="Label" parent="Surface/Margin/Layout"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.68, 0.75, 0.83, 1)
+theme_override_font_sizes/font_size = 21
+
+[node name="List" type="ScrollContainer" parent="Surface/Margin/Layout"]
+layout_mode = 2
+size_flags_vertical = 3
+follow_focus = true
+horizontal_scroll_mode = 0
+
+[node name="Rows" type="VBoxContainer" parent="Surface/Margin/Layout/List"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 10
+
+[node name="Empty" type="Label" parent="Surface/Margin/Layout"]
+layout_mode = 2
+size_flags_vertical = 3
+theme_override_colors/font_color = Color(0.74, 0.79, 0.85, 1)
+theme_override_font_sizes/font_size = 24
+horizontal_alignment = 1
+vertical_alignment = 1
+autowrap_mode = 2
+
+[node name="Status" type="Label" parent="Surface/Margin/Layout"]
+visible = false
+layout_mode = 2
+theme_override_font_sizes/font_size = 21
+autowrap_mode = 2
+
+[node name="Footer" type="HBoxContainer" parent="Surface/Margin/Layout"]
+layout_mode = 2
+theme_override_constants/separation = 14
+
+[node name="Back" type="Button" parent="Surface/Margin/Layout/Footer"]
+custom_minimum_size = Vector2(158, 45)
+layout_mode = 2
+theme_override_font_sizes/font_size = 22
+text = "Main Menu"
+
+[node name="Selection" type="Label" parent="Surface/Margin/Layout/Footer"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_colors/font_color = Color(0.9, 0.83, 0.68, 1)
+theme_override_font_sizes/font_size = 21
+
+[node name="CancelMerge" type="Button" parent="Surface/Margin/Layout/Footer"]
+visible = false
+custom_minimum_size = Vector2(128, 45)
+layout_mode = 2
+theme_override_font_sizes/font_size = 22
+text = "Cancel"
+
+[node name="SaveMerge" type="Button" parent="Surface/Margin/Layout/Footer"]
+visible = false
+custom_minimum_size = Vector2(180, 45)
+layout_mode = 2
+theme_override_font_sizes/font_size = 22
+text = "Save Merged Clip"
+
+[node name="EditDialog" type="ConfirmationDialog" parent="."]
+visible = false
+title = "Manage Recording"
+size = Vector2i(590, 136)
+transient = true
+exclusive = true
+unresizable = true
+dialog_autowrap = true
+theme = ExtResource("2_theme")
+
+[node name="RecordingTitle" type="LineEdit" parent="EditDialog"]
+custom_minimum_size = Vector2(0, 40)
+theme_override_font_sizes/font_size = 23
+placeholder_text = "Clip name"
+max_length = 120

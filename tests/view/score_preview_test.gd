@@ -227,11 +227,16 @@ func test_cockpit_names_the_scored_hand_and_context_in_the_formula() -> void:
 		}},
 	})
 	await Engine.get_main_loop().process_frame
-	var factors := controls.get_node("HandPlayControls/Preview/Factors")
+	var preview := controls.get_node("HandPlayControls/Preview") as VBoxContainer
+	var factors := preview.get_node("Factors") as HBoxContainer
 	var hand_name := factors.get_node_or_null("Hand/Name") as Label
 	var context_name := factors.get_node_or_null("Context/Name") as Label
 	assert_true(hand_name != null and context_name != null)
 	if hand_name != null and context_name != null:
+		var submit := controls.get_node("HandPlayControls/ActionRow/SubmitButton") as Button
+		assert_true(preview.size.y >= 60.0, "The live score needs a taller bar")
+		assert_true(hand_name.get_theme_font_size("font_size") >= 28, "The live score needs larger type")
+		assert_true(factors.get_global_rect().end.x <= submit.get_global_rect().position.x)
 		assert_eq(hand_name.text, "Full House + Five-card Flush")
 		assert_eq(context_name.text, "Four Renaissance")
 		assert_eq(factors.get_node("Context").rows[1][0], "Four Renaissance (4 Rise / 4 Flourish)")

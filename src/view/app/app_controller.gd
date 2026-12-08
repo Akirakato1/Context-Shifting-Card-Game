@@ -26,6 +26,8 @@ const GENERAL_SETTINGS_SCENE := preload("res://src/view/lobby/general_settings_s
 const LOBBY_SCENE := preload("res://src/view/lobby/lobby_screen.tscn")
 const MATCH_SCENE := preload("res://src/view/match/match_screen.tscn")
 const RESULTS_SCENE := preload("res://src/view/results/results_screen.tscn")
+const REPLAY_COLLECTIONS_PATH := "res://src/view/replay/replay_collections.tscn"
+const REPLAY_VIEWER_PATH := "res://src/view/replay/replay_viewer.tscn"
 const TITLE_FONT := preload("res://assets/fonts/mountain_king/MountainKingRegular.ttf")
 const BROWSER_FALLBACK_FONT := preload("res://assets/fonts/dejavu_sans/DejaVuSans.ttf")
 const WEBRTC_EXTENSION_PATH := "res://addons/webrtc_native/webrtc_native.gdextension"
@@ -108,6 +110,7 @@ func bind_session(session: Variant) -> void:
 		_disconnect_if_present(_session, "spectator_views_received", _on_spectator_views_received)
 		_disconnect_if_present(_session, "tomato_thrown", _on_tomato_thrown)
 		_disconnect_if_present(_session, "piano_note_changed", _on_piano_note_changed)
+		_disconnect_if_present(_session, "pen_layer_changed", _on_pen_layer_changed)
 		_disconnect_if_present(_session, "events_applied", _on_events_applied)
 		_disconnect_if_present(_session, "session_failed", _on_session_failed)
 		_disconnect_if_present(_session, "connection_state_changed", _on_connection_state_changed)
@@ -122,6 +125,7 @@ func bind_session(session: Variant) -> void:
 	_connect_if_present(session, "spectator_views_received", _on_spectator_views_received)
 	_connect_if_present(session, "tomato_thrown", _on_tomato_thrown)
 	_connect_if_present(session, "piano_note_changed", _on_piano_note_changed)
+	_connect_if_present(session, "pen_layer_changed", _on_pen_layer_changed)
 	_connect_if_present(session, "events_applied", _on_events_applied)
 	_connect_if_present(session, "session_failed", _on_session_failed)
 	_connect_if_present(session, "connection_state_changed", _on_connection_state_changed)
@@ -173,7 +177,11 @@ func show_screen(screen_id: StringName, model: Dictionary = {}) -> void:
 		&"lobby": scene = LOBBY_SCENE
 		&"match": scene = MATCH_SCENE
 		&"results": scene = RESULTS_SCENE
+		&"match_history", &"highlights": scene = load(REPLAY_COLLECTIONS_PATH) as PackedScene
+		&"replay": scene = load(REPLAY_VIEWER_PATH) as PackedScene
 		_: return
+	if scene == null:
+		return
 	_close_general_settings()
 	if is_instance_valid(_current_screen):
 		_screen_host.remove_child(_current_screen)
@@ -256,6 +264,11 @@ func _on_tomato_thrown(payload: Dictionary) -> void:
 func _on_piano_note_changed(payload: Dictionary) -> void:
 	if _current_screen_id == &"match" and is_instance_valid(_current_screen):
 		_current_screen.present_piano_note(payload)
+
+
+func _on_pen_layer_changed(payload: Dictionary) -> void:
+	if _current_screen_id == &"match" and is_instance_valid(_current_screen):
+		_current_screen.present_pen_layer(payload, _last_presentation.get("is_host", false))
 
 
 func _on_events_applied(events: Array, sequence: int) -> void:
@@ -355,6 +368,11 @@ func _wire_current_screen() -> void:
 			_current_screen.settings_requested.connect(_open_general_settings)
 			_current_screen.practice_requested.connect(start_practice)
 			_current_screen.tutorial_requested.connect(start_tutorial)
+		&"match_history", &"highlights":
+			_current_screen.menu_requested.connect(_return_to_menu)
+			_current_screen.replay_requested.connect(func(id: String): request_screen(&"replay", {"replay_id": id}))
+		&"replay":
+			_current_screen.back_requested.connect(func(): request_screen(&"match_history"))
 		&"lobby":
 			_current_screen.setting_change_requested.connect(func(key: StringName, value: Variant): _on_lobby_intent(&"setting", {"key": key, "value": value}))
 			_current_screen.add_bot_requested.connect(func(): _on_lobby_intent(&"add_bot", {}))
@@ -376,6 +394,9 @@ func _wire_current_screen() -> void:
 			_current_screen.retry_requested.connect(func(): _on_connection_action(&"retry"))
 		&"match":
 			_current_screen.set_draw_speed(gameplay_preferences.draw_speed)
+			if _session != null and _session.has_method("pen_layers"):
+				for layer: Dictionary in _session.pen_layers().values():
+					_current_screen.present_pen_layer(layer)
 			_current_screen.intent_requested.connect(_on_match_intent)
 			_current_screen.view_update_requested.connect(func(view: Dictionary):
 				if _session != null and _session.has_method("update_match_view"):
@@ -588,6 +609,10 @@ func _on_match_intent(kind: StringName, payload: Dictionary) -> void:
 	if kind == &"piano_note":
 		if _session != null and _session.has_method("send_piano_note"):
 			_session.send_piano_note(payload)
+		return
+	if kind == &"pen_layer":
+		if _session != null and _session.has_method("send_pen_layer"):
+			_session.send_pen_layer(payload)
 		return
 	if _session != null:
 		command_gateway.send(kind, payload, kind == CommandKinds.UPDATE_HAND_DRAFT)

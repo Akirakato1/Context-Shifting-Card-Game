@@ -24,12 +24,16 @@ func test_main_two_leaves_time_for_every_reveal_when_players_ready_automatically
 		while not human.ability_hand.is_empty():
 			state.ability_deck.discard(human.ability_hand.pop_back())
 		assert_false(bot.ability_hand.is_empty())
+		var card = _card_with_context(bot.hand, state.active_context)
+		assert_true(controller.submit(_stage(&"stage-two", &"two", [{
+			"card_id": card.card_id, "half_index": card.eligible_half_indexes(state.active_context)[0],
+		}]), 9).accepted)
 		assert_true(controller.submit(_lock(&"lock-one", &"one"), 10).accepted)
 		assert_true(controller.submit(_lock(&"lock-two", &"two"), 10).accepted)
 		assert_eq(state.phase, GameTypes.Phase.MAIN_2)
 		assert_true(human.ready)
-		var review_until := 10 + state.seat_order.size() * GameTypes.MAIN_2_REVIEW_MSEC_PER_PLAYER
-		assert_eq(state.phase_deadline_msec, review_until if timed else -1)
+		var review_until := 10 + 650 + GameTypes.MAIN_2_REVIEW_MSEC_PER_PLAYER
+		assert_eq(state.phase_deadline_msec, 10 + state.config.public_hard_limit_msec if timed else -1)
 		var ready := GameCommand.new(&"ready-two", &"two", CommandKinds.SET_READY, {"ready": true})
 		assert_true(controller.submit(ready, 11, true).accepted)
 		assert_eq(state.phase, GameTypes.Phase.MAIN_2)
